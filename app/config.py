@@ -1,0 +1,37 @@
+from functools import lru_cache
+from pathlib import Path
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+class Settings:
+    app_name: str = os.getenv("APP_NAME", "Rail Madad AI Complaint Management")
+    database_url: str = os.getenv("DATABASE_URL", "sqlite:///./rail_madad.db")
+    upload_dir: Path = Path(os.getenv("UPLOAD_DIR", "/tmp/rail-madad-uploads" if os.getenv("VERCEL") == "1" else "./uploads")).resolve()
+    max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "4" if os.getenv("VERCEL") == "1" else "25"))
+    enable_clip: bool = os.getenv("ENABLE_CLIP", "false").lower() == "true"
+    clip_model_id: str = os.getenv("CLIP_MODEL_ID", "openai/clip-vit-base-patch32")
+    enable_whisper: bool = os.getenv("ENABLE_WHISPER", "false").lower() == "true"
+    whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "small")
+    enable_ocr: bool = os.getenv("ENABLE_OCR", "true").lower() == "true"
+    enable_video_analysis: bool = os.getenv("ENABLE_VIDEO_ANALYSIS", "true").lower() == "true"
+    staff_username: str = os.getenv("STAFF_USERNAME", "")
+    staff_password: str = os.getenv("STAFF_PASSWORD", "")
+    session_secret: str = os.getenv("SESSION_SECRET", "")
+    session_cookie_secure: bool = os.getenv("SESSION_COOKIE_SECURE", "true" if os.getenv("VERCEL") == "1" else "false").lower() == "true"
+    app_env: str = os.getenv("APP_ENV", "production" if os.getenv("VERCEL") == "1" else "development").lower()
+    allowed_hosts: list[str] = [host.strip() for host in os.getenv("ALLOWED_HOSTS", ",".join(filter(None, [os.getenv("VERCEL_URL", ""), os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "")])) or "localhost,127.0.0.1").split(",") if host.strip()]
+    enable_hsts: bool = os.getenv("ENABLE_HSTS", "true" if os.getenv("VERCEL") == "1" else "false").lower() == "true"
+    vercel_deployment: bool = os.getenv("VERCEL", "").lower() == "1"
+    blob_store_id: str = os.getenv("BLOB_STORE_ID", "")
+
+
+@lru_cache
+
+def get_settings() -> Settings:
+    settings = Settings()
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    return settings

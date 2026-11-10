@@ -1,0 +1,12 @@
+.venv
+venv
+.env
+rail_madad.db
+data
+uploads
+tests
+scripts/seed_sample_data.py
+Dockerfile
+docker-compose.yml
+requirements-ai.txt
+requirements-dev.txt

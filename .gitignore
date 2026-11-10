@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.vercel/
+.env
+.env.*
+!.env.example
+uploads/
+rail_madad.db
+*.sqlite
+*.sqlite3
+data/
+*.log
+.DS_Store

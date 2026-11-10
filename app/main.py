@@ -1,0 +1,377 @@
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+import json
+import mimetypes
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+
+from app.config import get_settings
+from app.database import Base, engine, get_db
+from app.models import AuditLog, Complaint, StaffUser
+from app.schemas import AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, enforce_rate_limit, hash_password, require_roles, verify_login
+from app.services.ai_pipeline import analyse_media
+from app.services.analytics import dashboard_metrics, sentiment_of
+from app.services.chatbot import reply_to_passenger
+from app.services.routing import route_complaint
+
+settings = get_settings()
+ALLOWED_EXTENSIONS = {
+    ".jpg": "image", ".jpeg": "image", ".png": "image", ".webp": "image",
+    ".mp4": "video", ".mov": "video", ".avi": "video", ".mkv": "video",
+    ".mp3": "audio", ".wav": "audio", ".m4a": "audio", ".aac": "audio", ".ogg": "audio",
+}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    from app.database import SessionLocal
+    db = SessionLocal()
+    try:
+        bootstrap_admin(db)
+        if settings.app_env == "production":
+            validate_production_settings(db)
+    finally:
+        db.close()
+    yield
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version="1.0.0",
+    description="Prototype AI-assisted passenger grievance classification and routing.",
+    lifespan=lifespan,
+    docs_url=None if settings.app_env == "production" else "/docs",
+    redoc_url=None if settings.app_env == "production" else "/redoc",
+    openapi_url=None if settings.app_env == "production" else "/openapi.json",
+)
+if settings.app_env == "production":
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+
+
+def validate_production_settings(db: Session) -> None:
+    problems = []
+    if len(settings.session_secret) < 32:
+        problems.append("SESSION_SECRET must contain at least 32 characters")
+    if not settings.session_cookie_secure:
+        problems.append("SESSION_COOKIE_SECURE must be true behind HTTPS")
+    if not settings.enable_hsts:
+        problems.append("ENABLE_HSTS must be true behind HTTPS")
+    if not settings.allowed_hosts or "*" in settings.allowed_hosts:
+        problems.append("ALLOWED_HOSTS must list the exact public hostnames")
+    if settings.vercel_deployment and not any(host not in {"localhost", "127.0.0.1"} for host in settings.allowed_hosts):
+        problems.append("VERCEL_URL or an explicit ALLOWED_HOSTS value is required for host validation")
+    if db.query(StaffUser).filter(StaffUser.role == "admin", StaffUser.enabled.is_(True)).count() == 0:
+        problems.append("An enabled admin account is required; configure STAFF_USERNAME and STAFF_PASSWORD for initial setup")
+    if settings.vercel_deployment and not settings.blob_store_id:
+        problems.append("BLOB_STORE_ID is required for persistent media uploads on Vercel")
+    if settings.vercel_deployment and settings.max_upload_mb > 4:
+        problems.append("MAX_UPLOAD_MB must be 4 or lower on Vercel due to its function request body limit")
+    if problems:
+        raise RuntimeError("Unsafe production configuration: " + "; ".join(problems))
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'"
+    if settings.enable_hsts:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+
+@app.get("/service-worker.js", include_in_schema=False)
+def service_worker():
+    # Serve from the site root so the worker can cache the app shell.
+    return FileResponse(Path(__file__).parent / "static" / "service-worker.js", media_type="application/javascript", headers={"Service-Worker-Allowed": "/"})
+
+
+@app.get("/api/health")
+def health(db: Session = Depends(get_db)):
+    db.execute(text("SELECT 1"))
+    return {"status": "ok", "database": "ok", "app": settings.app_name, "mode": settings.app_env, "max_upload_mb": settings.max_upload_mb}
+
+
+@app.post("/api/staff/login")
+def staff_login(request: Request, payload: StaffLogin, response: Response, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "staff_login", 20)
+    if not settings.session_secret or db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count() == 0:
+        raise HTTPException(503, "Staff sign-in is not configured. Set STAFF_USERNAME, STAFF_PASSWORD, and SESSION_SECRET in .env.")
+    user = verify_login(db, payload.username, payload.password)
+    if user is None:
+        raise HTTPException(401, "Invalid username or password")
+    response.set_cookie(SESSION_COOKIE, create_session(user), httponly=True, secure=settings.session_cookie_secure, samesite="strict", max_age=SESSION_SECONDS, path="/")
+    return {"username": user.username, "role": user.role}
+
+
+@app.post("/api/staff/logout")
+def staff_logout(response: Response):
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/staff/session")
+def staff_session(request: Request, db: Session = Depends(get_db)):
+    user = require_roles(request, db, "admin", "staff", "viewer")
+    return {"username": user.username, "role": user.role}
+
+
+@app.get("/api/staff/users", response_model=list[StaffUserOut])
+def list_staff_users(request: Request, db: Session = Depends(get_db)):
+    require_roles(request, db, "admin")
+    return db.query(StaffUser).order_by(StaffUser.username.asc()).all()
+
+
+@app.post("/api/staff/users", response_model=StaffUserOut, status_code=201)
+def create_staff_user(payload: StaffUserCreate, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin")
+    username = payload.username.strip()
+    if db.query(StaffUser).filter(StaffUser.username == username).first():
+        raise HTTPException(409, "That username already exists")
+    user = StaffUser(username=username, password_hash=hash_password(payload.password), role=payload.role)
+    db.add(user)
+    db.add(AuditLog(actor=actor.username, action="staff_user_created", details=json.dumps({"username": username, "role": payload.role})))
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@app.patch("/api/staff/users/{username}", response_model=StaffUserOut)
+def update_staff_user(username: str, payload: StaffUserUpdate, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin")
+    user = db.query(StaffUser).filter(StaffUser.username == username).first()
+    if user is None:
+        raise HTTPException(404, "Staff user not found")
+    if user.username == actor.username and ((payload.role is not None and payload.role != "admin") or payload.enabled is False):
+        raise HTTPException(400, "An administrator cannot demote or disable their own account")
+    changing_admin_to_nonadmin = user.role == "admin" and ((payload.role is not None and payload.role != "admin") or payload.enabled is False)
+    if changing_admin_to_nonadmin:
+        active_admins = db.query(StaffUser).filter(StaffUser.role == "admin", StaffUser.enabled.is_(True)).count()
+        if active_admins <= 1:
+            raise HTTPException(400, "The last active administrator cannot be disabled or demoted")
+    changes = {}
+    if payload.role is not None:
+        user.role = payload.role
+        changes["role"] = payload.role
+    if payload.enabled is not None:
+        user.enabled = payload.enabled
+        changes["enabled"] = payload.enabled
+    if payload.password is not None:
+        user.password_hash = hash_password(payload.password)
+        changes["password_changed"] = True
+    if payload.password is not None or payload.enabled is not None:
+        user.auth_version += 1
+    db.add(AuditLog(actor=actor.username, action="staff_user_updated", details=json.dumps({"username": username, **changes})))
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@app.post("/api/complaints", response_model=ComplaintOut)
+async def create_complaint(
+    request: Request,
+    passenger_name: str | None = Form(default=None),
+    passenger_contact: str | None = Form(default=None),
+    train_number: str | None = Form(default=None),
+    train_name: str | None = Form(default=None),
+    coach_number: str | None = Form(default=None),
+    seat_number: str | None = Form(default=None),
+    journey_from: str | None = Form(default=None),
+    journey_to: str | None = Form(default=None),
+    description: str | None = Form(default=None),
+    file: UploadFile | None = File(default=None),
+    db: Session = Depends(get_db),
+):
+    enforce_rate_limit(request, "complaint_submit", 20)
+    saved_path: Path | None = None
+    media_bytes: bytes | None = None
+    persistent_media_path: str | None = None
+    media_type = "text"
+    original_filename = None
+    if file and file.filename:
+        if settings.vercel_deployment and not settings.blob_store_id:
+            raise HTTPException(503, "Persistent media storage is not configured for this deployment")
+        ext = Path(file.filename).suffix.lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            raise HTTPException(400, "Unsupported file type. Upload JPG, PNG, WEBP, MP4, MOV, MP3, WAV, M4A or OGG.")
+        media_bytes = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
+        if len(media_bytes) > settings.max_upload_mb * 1024 * 1024:
+            raise HTTPException(413, f"File exceeds {settings.max_upload_mb} MB limit.")
+        if not media_bytes:
+            raise HTTPException(400, "Uploaded file is empty.")
+        media_type = ALLOWED_EXTENSIONS[ext]
+        original_filename = Path(file.filename).name[:255]
+        safe_name = f"{uuid4().hex}{ext}"
+        saved_path = settings.upload_dir / safe_name
+        saved_path.write_bytes(media_bytes)
+
+    try:
+        result = analyse_media(saved_path, media_type, description or "")
+    finally:
+        if settings.vercel_deployment and saved_path:
+            saved_path.unlink(missing_ok=True)
+    classification = result["classification"]
+    routing = route_complaint(classification.category, classification.department)
+    complaint_id = "RM-" + datetime.now(timezone.utc).strftime("%Y%m%d") + "-" + uuid4().hex[:16].upper()
+    if settings.vercel_deployment and saved_path and media_bytes is not None:
+        try:
+            from vercel import blob
+            blob_result = await blob.put_blob(
+                f"complaints/{complaint_id}/{saved_path.name}",
+                media_bytes,
+                access="private",
+                content_type=mimetypes.guess_type(saved_path.name)[0] or "application/octet-stream",
+            )
+            persistent_media_path = "vercel-blob:" + blob_result.pathname
+        except Exception as exc:
+            raise HTTPException(502, f"Private media storage failed ({type(exc).__name__}). Complaint was not saved.") from exc
+    summary = classification.summary
+    if train_number:
+        summary += f" Train: {train_number}."
+    if coach_number:
+        summary += f" Coach: {coach_number}."
+    if result["processing_notes"]:
+        summary += " Processing: " + ", ".join(result["processing_notes"]) + "."
+
+    complaint = Complaint(
+        complaint_id=complaint_id,
+        passenger_name=passenger_name,
+        passenger_contact=passenger_contact,
+        train_number=train_number,
+        train_name=train_name,
+        coach_number=coach_number,
+        seat_number=seat_number,
+        journey_from=journey_from,
+        journey_to=journey_to,
+        description=description,
+        media_type=media_type,
+        media_filename=original_filename,
+        media_path=persistent_media_path or (str(saved_path) if saved_path else None),
+        transcript=result["transcript"],
+        ocr_text=result["ocr_text"],
+        extracted_metadata=json.dumps(result["metadata"], ensure_ascii=False, default=str),
+        category=classification.category,
+        subcategory=classification.subcategory,
+        severity=classification.severity,
+        priority_score=classification.priority_score,
+        department=routing["department"],
+        ai_confidence=classification.confidence,
+        ai_method=result["ai_method"],
+        ai_summary=summary,
+        status="Submitted",
+        human_reviewed=False,
+    )
+    db.add(complaint)
+    db.commit()
+    db.refresh(complaint)
+    return complaint
+
+
+@app.get("/api/complaints", response_model=list[ComplaintOut])
+def list_complaints(request: Request, status: str | None = None, severity: str | None = None, category: str | None = None, limit: int = 100, db: Session = Depends(get_db)):
+    require_roles(request, db, "admin", "staff", "viewer")
+    query = db.query(Complaint)
+    if status:
+        query = query.filter(Complaint.status == status)
+    if severity:
+        query = query.filter(Complaint.severity == severity)
+    if category:
+        query = query.filter(Complaint.category == category)
+    return query.order_by(Complaint.priority_score.desc(), Complaint.created_at.desc()).limit(min(max(limit, 1), 500)).all()
+
+
+@app.get("/api/complaints/{complaint_id}", response_model=ComplaintTrackingOut)
+def get_complaint(complaint_id: str, db: Session = Depends(get_db)):
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if not complaint:
+        raise HTTPException(404, "Complaint not found")
+    return complaint
+
+
+@app.patch("/api/complaints/{complaint_id}/status", response_model=ComplaintOut)
+def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin", "staff")
+    allowed = {"Submitted", "Under Review", "Assigned", "In Progress", "Resolved", "Closed", "Escalated"}
+    if payload.status not in allowed:
+        raise HTTPException(400, f"Status must be one of: {', '.join(sorted(allowed))}")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if not complaint:
+        raise HTTPException(404, "Complaint not found")
+    complaint.status = payload.status
+    if payload.assigned_to is not None:
+        complaint.assigned_to = payload.assigned_to
+    if payload.department is not None:
+        complaint.department = payload.department
+    complaint.human_reviewed = payload.human_reviewed
+    complaint.updated_at = datetime.now(timezone.utc)
+    db.add(AuditLog(actor=actor, action="complaint_status_updated", complaint_id=complaint_id, details=json.dumps({"status": payload.status, "assigned_to": payload.assigned_to, "department": payload.department, "human_reviewed": payload.human_reviewed})))
+    db.commit()
+    db.refresh(complaint)
+    return complaint
+
+
+@app.post("/api/complaints/{complaint_id}/feedback")
+def submit_feedback(complaint_id: str, payload: FeedbackIn, request: Request, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "feedback", 30)
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if not complaint:
+        raise HTTPException(404, "Complaint not found")
+    complaint.passenger_feedback = payload.feedback
+    complaint.feedback_sentiment = sentiment_of(payload.feedback)
+    db.commit()
+    return {"complaint_id": complaint_id, "sentiment": complaint.feedback_sentiment, "message": "Feedback saved"}
+
+
+@app.get("/api/analytics")
+def analytics(request: Request, db: Session = Depends(get_db)):
+    require_roles(request, db, "admin", "staff", "viewer")
+    return dashboard_metrics(db)
+
+
+@app.get("/api/audit", response_model=list[AuditLogOut])
+def audit_log(request: Request, limit: int = 100, db: Session = Depends(get_db)):
+    require_roles(request, db, "admin", "staff", "viewer")
+    return db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(min(max(limit, 1), 500)).all()
+
+
+@app.post("/api/chatbot")
+def chatbot(payload: ChatRequest, request: Request):
+    enforce_rate_limit(request, "chatbot", 30)
+    return reply_to_passenger(payload.message, payload.train_number, payload.coach_number)
+
+
+@app.get("/api/config")
+def public_config(db: Session = Depends(get_db)):
+    return {
+        "max_upload_mb": settings.max_upload_mb,
+        "staff_auth_configured": bool(settings.session_secret and db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count()),
+        "supported_formats": list(ALLOWED_EXTENSIONS.keys()),
+        "optional_capabilities": {
+            "clip_image_model_enabled": settings.enable_clip,
+            "whisper_audio_transcription_enabled": settings.enable_whisper,
+            "ocr_enabled": settings.enable_ocr,
+            "video_frame_analysis_enabled": settings.enable_video_analysis,
+        },
+        "notice": "Prototype only. AI suggestions require human review; not connected to production Rail Madad APIs.",
+    }

@@ -1,0 +1,70 @@
+from datetime import datetime, timezone
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+class Complaint(Base):
+    __tablename__ = "complaints"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    complaint_id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    passenger_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    passenger_contact: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    train_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    train_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    coach_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    seat_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    journey_from: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    journey_to: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_type: Mapped[str] = mapped_column(String(20), default="text")
+    media_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    media_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extracted_metadata: Mapped[str | None] = mapped_column(Text, nullable=True)
+    category: Mapped[str] = mapped_column(String(80), default="Other")
+    subcategory: Mapped[str] = mapped_column(String(100), default="General")
+    severity: Mapped[str] = mapped_column(String(20), default="Medium")
+    priority_score: Mapped[int] = mapped_column(Integer, default=50)
+    department: Mapped[str] = mapped_column(String(100), default="General Helpdesk")
+    ai_confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    ai_method: Mapped[str] = mapped_column(String(120), default="rules")
+    ai_summary: Mapped[str] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(40), default="Submitted")
+    assigned_to: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    passenger_feedback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    feedback_sentiment: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    human_reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    actor: Mapped[str] = mapped_column(String(120))
+    action: Mapped[str] = mapped_column(String(80))
+    complaint_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    details: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class StaffUser(Base):
+    __tablename__ = "staff_users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    username: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(300))
+    role: Mapped[str] = mapped_column(String(20), default="staff")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    auth_version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

@@ -1,0 +1,252 @@
+const $ = (selector) => document.querySelector(selector);
+let staffRole = '';
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js').catch(() => {}));
+const api = async (url, options = {}) => {
+  const response = await fetch(url, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
+  return data;
+};
+
+function showMessage(text, type = 'success') {
+  const el = $('#submit-message');
+  el.textContent = text;
+  el.className = `message ${type}`;
+}
+
+function escapeHtml(value = '') {
+  return String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+}
+
+function renderResult(item) {
+  const el = $('#result-card');
+  el.classList.remove('hidden');
+  el.innerHTML = `
+    <div class="result-head"><h3>Complaint registered</h3><span class="result-id">${escapeHtml(item.complaint_id)}</span></div>
+    <div class="result-grid">
+      <div><small>Category</small><strong>${escapeHtml(item.category)}</strong></div>
+      <div><small>Subcategory</small><strong>${escapeHtml(item.subcategory)}</strong></div>
+      <div><small>AI severity</small><strong><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></strong></div>
+      <div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div>
+    </div>
+    <p class="result-summary">${escapeHtml(item.ai_summary || '')}</p>
+    <p class="micro-copy">AI confidence: ${Math.round((item.ai_confidence || 0) * 100)}% · Method: ${escapeHtml(item.ai_method)}. AI classification is preliminary and awaits authorised staff review.</p>`;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+$('#media-file').addEventListener('change', (event) => {
+  const file = event.target.files[0];
+  $('#file-name').textContent = file ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB` : 'No file selected';
+});
+
+$('#complaint-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('#submit-btn');
+  button.disabled = true;
+  button.textContent = 'Analysing…';
+  $('#result-card').classList.add('hidden');
+  try {
+    const formData = new FormData(event.currentTarget);
+    const result = await api('/api/complaints', { method: 'POST', body: formData });
+    renderResult(result);
+    showMessage(`Complaint ${result.complaint_id} was registered. Save this ID to track the complaint.`, 'success');
+    event.currentTarget.reset();
+    $('#file-name').textContent = 'No file selected';
+    await refreshDashboard();
+  } catch (error) {
+    showMessage(error.message, 'error');
+  } finally {
+    button.disabled = false;
+    button.innerHTML = 'Analyse & register <span>→</span>';
+  }
+});
+
+function renderBars(container, items, className = 'bar-fill') {
+  if (!items.length) { container.className = 'bar-list empty-state'; container.textContent = 'No complaints yet.'; return; }
+  container.className = 'bar-list';
+  const max = Math.max(...items.map(x => x.count), 1);
+  container.innerHTML = items.map(item => `<div class="bar-row"><span>${escapeHtml(item.label)}</span><div class="bar-track"><div class="${className}" style="width:${(item.count/max)*100}%"></div></div><b class="bar-count">${item.count}</b></div>`).join('');
+}
+
+function renderSeverity(items) {
+  const container = $('#severity-chart');
+  if (!items.length) { container.className = 'severity-list empty-state'; container.textContent = 'No complaints yet.'; return; }
+  container.className = 'severity-list';
+  const order = ['Critical','High','Medium','Low'];
+  const sorted = [...items].sort((a,b) => order.indexOf(a.label)-order.indexOf(b.label));
+  container.innerHTML = sorted.map(item => `<div class="severity-row"><span class="severity-label"><i class="severity-dot ${escapeHtml(item.label)}"></i>${escapeHtml(item.label)}</span><b>${item.count}</b></div>`).join('');
+}
+
+function renderComplaints(items) {
+  const tbody = $('#complaint-rows');
+  if (!items.length) { tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No complaints match these filters.</td></tr>'; return; }
+  const statuses = ['Submitted','Under Review','Assigned','In Progress','Resolved','Closed','Escalated'];
+  tbody.innerHTML = items.map(item => `<tr>
+    <td>${escapeHtml(item.complaint_id)}</td>
+    <td><b>${escapeHtml(item.category)}</b><br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span></td>
+    <td>${escapeHtml(item.train_number || '—')} / ${escapeHtml(item.coach_number || '—')}</td>
+    <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></td>
+    <td>${escapeHtml(item.department)}</td>
+    <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}">${statuses.map(s => `<option ${s===item.status?'selected':''}>${s}</option>`).join('')}</select>`}</td>
+    <td>${staffRole === 'viewer' ? '' : `<button class="update-btn" data-update-id="${escapeHtml(item.complaint_id)}">Save</button>`}</td>
+  </tr>`).join('');
+  tbody.querySelectorAll('[data-update-id]').forEach(button => button.addEventListener('click', async () => {
+    const id = button.dataset.updateId;
+    const select = tbody.querySelector(`[data-status-id="${CSS.escape(id)}"]`);
+    button.disabled = true; button.textContent = '…';
+    try {
+      await api(`/api/complaints/${encodeURIComponent(id)}/status`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({status:select.value,human_reviewed:true})});
+      await refreshDashboard();
+    } catch (error) { alert(error.message); }
+    finally { button.disabled = false; button.textContent = 'Save'; }
+  }));
+}
+
+function renderAudit(items) {
+  const list = $('#audit-list');
+  list.innerHTML = items.length ? items.map(item => {
+    let details = {};
+    try { details = JSON.parse(item.details || '{}'); } catch (_) {}
+    return `<div class="audit-item"><span><b>${escapeHtml(item.actor)}</b> changed <b>${escapeHtml(item.complaint_id || 'record')}</b> to <b>${escapeHtml(details.status || item.action)}</b></span><small>${escapeHtml(new Date(item.created_at).toLocaleString())}</small></div>`;
+  }).join('') : 'No staff actions recorded.';
+}
+
+async function refreshDashboard() {
+  try {
+    const [metrics, complaints, audit] = await Promise.all([
+      api('/api/analytics'),
+      api(`/api/complaints?limit=100&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}`),
+      api('/api/audit?limit=20')
+    ]);
+    $('#metric-total').textContent = metrics.total_complaints;
+    $('#metric-open').textContent = metrics.open_complaints;
+    $('#metric-resolved').textContent = metrics.resolved_complaints;
+    $('#metric-rate').textContent = `${metrics.resolution_rate_percent}%`;
+    renderBars($('#category-chart'), metrics.category_breakdown);
+    renderSeverity(metrics.severity_breakdown);
+    renderComplaints(complaints);
+    renderAudit(audit);
+    const recurring = $('#recurring-list');
+    recurring.innerHTML = metrics.recurring_patterns.length ? metrics.recurring_patterns.map(item => `<div class="recurring-item"><span><b>${escapeHtml(item.category)}</b> · Train ${escapeHtml(item.train_number)} / Coach ${escapeHtml(item.coach_number)}</span><strong>${item.complaint_count} reports</strong></div>`).join('') : 'No recurring patterns detected yet.';
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+$('#refresh-btn').addEventListener('click', refreshDashboard);
+$('#filter-status').addEventListener('change', refreshDashboard);
+$('#filter-severity').addEventListener('change', refreshDashboard);
+
+function setStaffView(signedIn, username = '') {
+  document.querySelectorAll('.dashboard-grid, .table-card, .recurring-card').forEach(el => el.classList.toggle('hidden', !signedIn));
+  $('#staff-logout').classList.toggle('hidden', !signedIn);
+  $('#staff-login button[type="submit"]').classList.toggle('hidden', signedIn);
+  document.querySelectorAll('#staff-login input').forEach(input => input.classList.toggle('hidden', signedIn));
+  $('#staff-auth-message').textContent = signedIn ? `Signed in as ${username} · ${staffRole}.` : 'Sign in to view complaints and analytics.';
+  $('#staff-user-admin').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
+}
+
+$('#staff-login').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  const message = $('#staff-auth-message');
+  try {
+    const user = await api('/api/staff/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:form.get('username'), password:form.get('password')})});
+    event.currentTarget.reset();
+    staffRole = user.role;
+    setStaffView(true, user.username);
+    if (staffRole === 'admin') await loadStaffUsers();
+    await refreshDashboard();
+  } catch (error) { message.textContent = error.message; }
+});
+
+$('#staff-logout').addEventListener('click', async () => {
+  await api('/api/staff/logout', {method:'POST'});
+  staffRole = '';
+  setStaffView(false);
+});
+
+function renderStaffUsers(users) {
+  const list = $('#staff-user-list');
+  list.innerHTML = users.map(user => `<div class="staff-user-row" data-user="${escapeHtml(user.username)}"><b>${escapeHtml(user.username)}</b><select class="user-role"><option value="admin" ${user.role==='admin'?'selected':''}>Admin</option><option value="staff" ${user.role==='staff'?'selected':''}>Staff</option><option value="viewer" ${user.role==='viewer'?'selected':''}>Viewer</option></select><label class="user-enabled"><input type="checkbox" class="user-active" ${user.enabled?'checked':''}/> Active</label><button class="update-btn user-save">Save</button></div>`).join('');
+  list.querySelectorAll('.user-save').forEach(button => button.addEventListener('click', async () => {
+    const row = button.closest('.staff-user-row');
+    try {
+      await api(`/api/staff/users/${encodeURIComponent(row.dataset.user)}`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:row.querySelector('.user-role').value,enabled:row.querySelector('.user-active').checked})});
+      await loadStaffUsers();
+    } catch (error) { alert(error.message); }
+  }));
+}
+
+async function loadStaffUsers() {
+  if (staffRole !== 'admin') return;
+  renderStaffUsers(await api('/api/staff/users'));
+}
+
+$('#staff-user-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  try {
+    await api('/api/staff/users', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.get('username'),password:form.get('password'),role:form.get('role')})});
+    event.currentTarget.reset();
+    await loadStaffUsers();
+  } catch (error) { alert(error.message); }
+});
+
+$('#chat-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = $('#chat-input');
+  const message = input.value.trim();
+  if (!message) return;
+  const messages = $('#chat-messages');
+  messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble user">${escapeHtml(message)}</div>`);
+  input.value = '';
+  try {
+    const response = await api('/api/chatbot', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message})});
+    messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble bot">${escapeHtml(response.reply)}<br><br><b>Suggested category:</b> ${escapeHtml(response.detected_category)}<br><b>Suggested urgency:</b> ${escapeHtml(response.detected_severity)}<br><b>Department:</b> ${escapeHtml(response.suggested_department)}</div>`);
+  } catch (error) {
+    messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble bot">${escapeHtml(error.message)}</div>`);
+  }
+  messages.scrollTop = messages.scrollHeight;
+});
+
+(async function init(){
+  try {
+    const config = await api('/api/config');
+    $('#max-upload').textContent = config.max_upload_mb;
+    if (!config.staff_auth_configured) {
+      $('#staff-auth-message').textContent = 'Staff access is not configured. Set STAFF_USERNAME, STAFF_PASSWORD, and SESSION_SECRET in .env, then restart the server.';
+      $('#staff-login button[type="submit"]').disabled = true;
+    }
+  } catch (e) { console.error(e); }
+  try {
+    const user = await api('/api/staff/session');
+    staffRole = user.role;
+    setStaffView(true, user.username);
+    if (staffRole === 'admin') await loadStaffUsers();
+    await refreshDashboard();
+  } catch (e) { setStaffView(false); }
+})();
+
+
+$('#track-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const id = $('#track-id').value.trim();
+  const resultEl = $('#track-result');
+  resultEl.classList.remove('hidden');
+  resultEl.textContent = 'Looking up complaint…';
+  try {
+    const item = await api(`/api/complaints/${encodeURIComponent(id)}`);
+    resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department</small><b>${escapeHtml(item.department)}</b></div><div><small>Priority</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></b></div></div><form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
+    $('#feedback-form').addEventListener('submit', async (feedbackEvent) => {
+      feedbackEvent.preventDefault();
+      const feedback = new FormData(feedbackEvent.currentTarget).get('feedback');
+      try {
+        const response = await api(`/api/complaints/${encodeURIComponent(id)}/feedback`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({feedback})});
+        $('#feedback-message').textContent = `Feedback saved. Detected sentiment: ${response.sentiment}.`;
+      } catch (error) { $('#feedback-message').textContent = error.message; }
+    });
+  } catch (error) {
+    resultEl.textContent = error.message;
+  }
+});

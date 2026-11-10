@@ -1,0 +1,13 @@
+# Optional AI capabilities. Install only if your machine has enough resources.
+# CLIP zero-shot image classification (downloads model weights on first run).
+transformers>=4.44,<5.0
+torch>=2.2
+
+# Optional audio transcription (downloads model weights on first run).
+faster-whisper>=1.0
+
+# Optional OCR. Also install the Tesseract system application separately.
+pytesseract>=0.3.10
+
+# Optional video frame extraction and analysis.
+opencv-python-headless>=4.9

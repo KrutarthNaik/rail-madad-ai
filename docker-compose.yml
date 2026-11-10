@@ -1,0 +1,29 @@
+services:
+  rail-madad-ai:
+    build: .
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: sqlite:////app/data/rail_madad.db
+      UPLOAD_DIR: /app/uploads
+      SESSION_COOKIE_SECURE: "true"
+      ENABLE_HSTS: "true"
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      ENABLE_CLIP: "false"
+      ENABLE_WHISPER: "false"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - rail-madad-data:/app/data
+      - rail-madad-uploads:/app/uploads
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  rail-madad-data:
+  rail-madad-uploads:

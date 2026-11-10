@@ -1,0 +1,99 @@
+from datetime import datetime
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ComplaintOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    complaint_id: str
+    passenger_name: str | None
+    train_number: str | None
+    coach_number: str | None
+    seat_number: str | None
+    description: str | None
+    media_type: str
+    media_filename: str | None
+    transcript: str | None
+    ocr_text: str | None
+    extracted_metadata: str | None
+    category: str
+    subcategory: str
+    severity: str
+    priority_score: int
+    department: str
+    ai_confidence: float
+    ai_method: str
+    ai_summary: str | None
+    passenger_feedback: str | None
+    feedback_sentiment: str | None
+    status: str
+    assigned_to: str | None
+    human_reviewed: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class ComplaintTrackingOut(BaseModel):
+    """Minimum fields needed for passenger tracking; excludes complaint contents."""
+    model_config = ConfigDict(from_attributes=True)
+    complaint_id: str
+    category: str
+    severity: str
+    department: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class StatusUpdate(BaseModel):
+    status: str = Field(min_length=2, max_length=40)
+    assigned_to: str | None = Field(default=None, max_length=120)
+    department: str | None = Field(default=None, max_length=100)
+    human_reviewed: bool = True
+
+
+class FeedbackIn(BaseModel):
+    feedback: str = Field(min_length=2, max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    train_number: str | None = None
+    coach_number: str | None = None
+    category: str | None = None
+
+
+class StaffLogin(BaseModel):
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=1, max_length=300)
+
+
+class StaffUserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=120, pattern=r"^[A-Za-z0-9_.@-]+$")
+    password: str = Field(min_length=12, max_length=300)
+    role: str = Field(default="staff", pattern=r"^(admin|staff|viewer)$")
+
+
+class StaffUserUpdate(BaseModel):
+    enabled: bool | None = None
+    role: str | None = Field(default=None, pattern=r"^(admin|staff|viewer)$")
+    password: str | None = Field(default=None, min_length=12, max_length=300)
+
+
+class StaffUserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    username: str
+    role: str
+    enabled: bool
+    created_at: datetime
+
+
+class AuditLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    actor: str
+    action: str
+    complaint_id: str | None
+    details: str
+    created_at: datetime
