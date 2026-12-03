@@ -61,9 +61,12 @@ class ComplaintTrackingOut(BaseModel):
 
 class StatusUpdate(BaseModel):
     status: str = Field(min_length=2, max_length=40)
-    assigned_to: str | None = Field(default=None, max_length=120)
-    department: str | None = Field(default=None, max_length=100)
     human_reviewed: bool = True
+
+
+class AssignmentUpdate(BaseModel):
+    assigned_to: str | None = Field(default=None, max_length=120)
+    department: str = Field(min_length=2, max_length=100)
 
 
 class FeedbackIn(BaseModel):
@@ -115,12 +118,16 @@ class StaffUserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=120, pattern=r"^[A-Za-z0-9_.@-]+$")
     password: str = Field(min_length=12, max_length=300)
     role: str = Field(default="staff", pattern=r"^(admin|staff|viewer)$")
+    department: str | None = Field(default=None, max_length=100)
+    available: bool = True
 
 
 class StaffUserUpdate(BaseModel):
     enabled: bool | None = None
     role: str | None = Field(default=None, pattern=r"^(admin|staff|viewer)$")
     password: str | None = Field(default=None, min_length=12, max_length=300)
+    department: str | None = Field(default=None, max_length=100)
+    available: bool | None = None
 
 
 class StaffUserOut(BaseModel):
@@ -129,6 +136,8 @@ class StaffUserOut(BaseModel):
     username: str
     role: str
     enabled: bool
+    department: str | None
+    available: bool
     created_at: datetime
 
 

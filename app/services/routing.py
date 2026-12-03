@@ -1,5 +1,7 @@
 """Department routing rules. Validate this mapping with railway stakeholders."""
 
+from app.services.classifier import CATEGORY_RULES
+
 ROUTING_CONTACTS = {
     "Housekeeping": "On-duty housekeeping supervisor",
     "Coach Maintenance": "Carriage & wagon / coach maintenance control",
@@ -15,7 +17,9 @@ ROUTING_CONTACTS = {
 
 
 def route_complaint(category: str, suggested_department: str) -> dict[str, str]:
-    department = suggested_department or "General Helpdesk"
+    department = CATEGORY_RULES.get(category, {}).get("department") or suggested_department or "General Helpdesk"
+    if suggested_department == "Railway Emergency Control / Relevant Safety Team":
+        department = suggested_department
     return {
         "department": department,
         "routing_contact": ROUTING_CONTACTS.get(department, "Authorized railway control staff"),

@@ -1,5 +1,7 @@
 const $ = (selector) => document.querySelector(selector);
 let staffRole = '';
+let staffUsers = [];
+let departmentNames = [];
 let selectedAttachments = [];
 let attachmentPreviewUrls = [];
 let maxAttachmentBytes = 25 * 1024 * 1024;
@@ -213,7 +215,7 @@ function renderSeverity(items) {
 
 function renderComplaints(items) {
   const tbody = $('#complaint-rows');
-  if (!items.length) { tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No complaints match these filters.</td></tr>'; return; }
+  if (!items.length) { tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No complaints match these filters.</td></tr>'; return; }
   const statuses = ['Submitted','Under Review','Assigned','In Progress','Resolved','Closed','Escalated'];
   tbody.innerHTML = items.map(item => `<tr>
     <td>${escapeHtml(item.complaint_id)}</td>
@@ -221,6 +223,7 @@ function renderComplaints(items) {
     <td>${escapeHtml(item.train_number || '—')} / ${escapeHtml(item.coach_number || '—')}</td>
     <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></td>
     <td>${escapeHtml(item.department)}</td>
+    <td>${staffRole === 'admin' ? `<select class="assignee-select" data-assignment-id="${escapeHtml(item.complaint_id)}"><option value="">Unassigned</option>${staffUsers.filter(user => user.role==='staff' && user.enabled && user.available && user.department===item.department).map(user => `<option value="${escapeHtml(user.username)}" ${user.username===item.assigned_to?'selected':''}>${escapeHtml(user.username)}</option>`).join('')}</select>` : escapeHtml(item.assigned_to || 'Unassigned')}</td>
     <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}">${statuses.map(s => `<option ${s===item.status?'selected':''}>${s}</option>`).join('')}</select>`}</td>
     <td>${staffRole === 'viewer' ? '' : `<button class="update-btn" data-update-id="${escapeHtml(item.complaint_id)}">Save</button>`}</td>
   </tr>`).join('');
@@ -233,6 +236,15 @@ function renderComplaints(items) {
       await refreshDashboard();
     } catch (error) { alert(error.message); }
     finally { button.disabled = false; button.textContent = 'Save'; }
+  }));
+  tbody.querySelectorAll('[data-assignment-id]').forEach(select => select.addEventListener('change', async () => {
+    const id = select.dataset.assignmentId;
+    select.disabled = true;
+    try {
+      const rowItem = items.find(item => item.complaint_id === id);
+      await api(`/api/complaints/${encodeURIComponent(id)}/assignment`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({assigned_to:select.value || null, department:rowItem.department})});
+      await refreshDashboard();
+    } catch (error) { alert(error.message); await refreshDashboard(); }
   }));
 }
 
@@ -249,7 +261,7 @@ async function refreshDashboard() {
   try {
     const [metrics, complaints, audit] = await Promise.all([
       api('/api/analytics'),
-      api(`/api/complaints?limit=100&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}`),
+      api(`/api/complaints?limit=100&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&unassigned=${$('#filter-unassigned').value}`),
       api('/api/audit?limit=20')
     ]);
     $('#metric-total').textContent = metrics.total_complaints;
@@ -270,6 +282,7 @@ async function refreshDashboard() {
 $('#refresh-btn').addEventListener('click', refreshDashboard);
 $('#filter-status').addEventListener('change', refreshDashboard);
 $('#filter-severity').addEventListener('change', refreshDashboard);
+$('#filter-unassigned').addEventListener('change', refreshDashboard);
 
 function setStaffView(signedIn, username = '') {
   document.querySelectorAll('.dashboard-grid, .table-card, .recurring-card').forEach(el => el.classList.toggle('hidden', !signedIn));
@@ -303,12 +316,13 @@ $('#staff-logout').addEventListener('click', async () => {
 });
 
 function renderStaffUsers(users) {
+  staffUsers = users;
   const list = $('#staff-user-list');
-  list.innerHTML = users.map(user => `<div class="staff-user-row" data-user="${escapeHtml(user.username)}"><b>${escapeHtml(user.username)}</b><select class="user-role"><option value="admin" ${user.role==='admin'?'selected':''}>Admin</option><option value="staff" ${user.role==='staff'?'selected':''}>Staff</option><option value="viewer" ${user.role==='viewer'?'selected':''}>Viewer</option></select><label class="user-enabled"><input type="checkbox" class="user-active" ${user.enabled?'checked':''}/> Active</label><button class="update-btn user-save">Save</button></div>`).join('');
+  list.innerHTML = users.map(user => `<div class="staff-user-row" data-user="${escapeHtml(user.username)}"><b>${escapeHtml(user.username)}</b><select class="user-role"><option value="admin" ${user.role==='admin'?'selected':''}>Admin</option><option value="staff" ${user.role==='staff'?'selected':''}>Staff</option><option value="viewer" ${user.role==='viewer'?'selected':''}>Viewer</option></select><select class="user-department"><option value="">No department</option>${departmentNames.map(department => `<option value="${escapeHtml(department)}" ${user.department===department?'selected':''}>${escapeHtml(department)}</option>`).join('')}</select><label class="user-enabled"><input type="checkbox" class="user-active" ${user.enabled?'checked':''}/> Active</label><label><input type="checkbox" class="user-available" ${user.available?'checked':''}/> Available</label><button class="update-btn user-save">Save</button></div>`).join('');
   list.querySelectorAll('.user-save').forEach(button => button.addEventListener('click', async () => {
     const row = button.closest('.staff-user-row');
     try {
-      await api(`/api/staff/users/${encodeURIComponent(row.dataset.user)}`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:row.querySelector('.user-role').value,enabled:row.querySelector('.user-active').checked})});
+      await api(`/api/staff/users/${encodeURIComponent(row.dataset.user)}`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:row.querySelector('.user-role').value,enabled:row.querySelector('.user-active').checked,available:row.querySelector('.user-available').checked,department:row.querySelector('.user-department').value || null})});
       await loadStaffUsers();
     } catch (error) { alert(error.message); }
   }));
@@ -323,7 +337,7 @@ $('#staff-user-form').addEventListener('submit', async event => {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
   try {
-    await api('/api/staff/users', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.get('username'),password:form.get('password'),role:form.get('role')})});
+    await api('/api/staff/users', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.get('username'),password:form.get('password'),role:form.get('role'),department:form.get('department') || null,available:form.get('available') === 'on'})});
     event.currentTarget.reset();
     await loadStaffUsers();
   } catch (error) { alert(error.message); }
@@ -349,6 +363,8 @@ $('#chat-form').addEventListener('submit', async (event) => {
 (async function init(){
   try {
     const config = await api('/api/config');
+    departmentNames = config.departments || [];
+    $('#new-staff-department').innerHTML = '<option value="">No department</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
     $('#max-upload').textContent = config.max_upload_mb;
     maxAttachmentBytes = config.max_upload_mb * 1024 * 1024;
     if (!config.auth_configured) {

@@ -12,7 +12,10 @@ This status is based on the repository source and documentation. It describes th
 - Complaint submission with SQLite by default and PostgreSQL configuration support.
 - Journey lookup validates 10-digit PNR format through a replaceable provider interface. Manual entry always remains available; the opt-in mock returns clearly labelled fictional data. PNR values are not stored with complaints.
 - Rule based category, urgency, and department suggestions; tracking, feedback, dashboard analytics, and a preliminary rule based passenger assistant.
-- Targeted auth, authorization, complaint validation, upload, and journey identification tests plus existing regression tests pass (`33 passed`).
+- Existing classifier categories route to their configured departments, with the existing critical emergency route preserved. Enabled, available staff with a matching department receive new complaints by lowest active workload; complaints remain in an administrator-visible unassigned queue when no eligible staff member exists.
+- Administrators can reassign or unassign complaints. Assignment history records automatic assignment, queueing, assignment, and reassignment. Staff department and availability can be managed in the existing staff dashboard; complaint dashboards show department and assignee.
+- Legacy staff accounts are preserved during additive department/availability schema migration. Assignment changes are administrator-only; status updates cannot change assignment fields.
+- Targeted auth, authorization, complaint validation, upload, journey identification, and routing/assignment tests plus existing regression tests pass (`46 passed`; one existing Starlette/httpx deprecation warning).
 
 ## Partial
 

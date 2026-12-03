@@ -54,3 +54,13 @@ def migrate_journey_schema() -> None:
     if "journey_date" not in columns:
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE complaints ADD COLUMN journey_date DATE"))
+
+
+def migrate_assignment_schema() -> None:
+    """Add staff routing attributes while preserving existing accounts."""
+    columns = {column["name"] for column in inspect(engine).get_columns("staff_users")}
+    with engine.begin() as connection:
+        if "department" not in columns:
+            connection.execute(text("ALTER TABLE staff_users ADD COLUMN department VARCHAR(100)"))
+        if "available" not in columns:
+            connection.execute(text("ALTER TABLE staff_users ADD COLUMN available BOOLEAN NOT NULL DEFAULT TRUE"))

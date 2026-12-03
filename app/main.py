@@ -13,14 +13,15 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_auth_schema, migrate_journey_schema
-from app.models import AuditLog, Complaint, ComplaintAttachment, PassengerUser, StaffUser
-from app.schemas import AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.database import Base, engine, get_db, migrate_assignment_schema, migrate_auth_schema, migrate_journey_schema
+from app.models import AuditLog, Complaint, ComplaintAssignmentHistory, ComplaintAttachment, PassengerUser, StaffUser
+from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_media
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
-from app.services.routing import route_complaint
+from app.services.routing import ROUTING_CONTACTS, route_complaint
+from app.services.assignment import choose_staff
 from app.services.uploads import ALLOWED_EXTENSIONS, MAX_ATTACHMENTS, validate_upload
 from app.services.journey import get_journey_provider, is_valid_pnr, mask_pnr
 
@@ -32,6 +33,7 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     migrate_auth_schema()
     migrate_journey_schema()
+    migrate_assignment_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -183,7 +185,7 @@ def create_staff_user(payload: StaffUserCreate, request: Request, db: Session = 
     username = payload.username.strip()
     if db.query(StaffUser).filter(StaffUser.username == username).first():
         raise HTTPException(409, "That username already exists")
-    user = StaffUser(username=username, password_hash=hash_password(payload.password), role=payload.role)
+    user = StaffUser(username=username, password_hash=hash_password(payload.password), role=payload.role, department=payload.department, available=payload.available)
     db.add(user)
     db.add(AuditLog(actor=actor.username, action="staff_user_created", details=json.dumps({"username": username, "role": payload.role})))
     db.commit()
@@ -214,6 +216,12 @@ def update_staff_user(username: str, payload: StaffUserUpdate, request: Request,
     if payload.password is not None:
         user.password_hash = hash_password(payload.password)
         changes["password_changed"] = True
+    if "department" in payload.model_fields_set:
+        user.department = payload.department
+        changes["department"] = payload.department
+    if payload.available is not None:
+        user.available = payload.available
+        changes["available"] = payload.available
     if payload.password is not None or payload.enabled is not None or payload.role is not None:
         user.auth_version += 1
     db.add(AuditLog(actor=actor.username, action="staff_user_updated", details=json.dumps({"username": username, **changes})))
@@ -411,6 +419,8 @@ async def create_complaint(
         status="Submitted",
         human_reviewed=False,
     )
+    assignee = choose_staff(db, routing["department"])
+    complaint.assigned_to = assignee.username if assignee else None
     for item, storage_path in zip(validated_uploads, stored_paths):
         complaint.attachments.append(ComplaintAttachment(
             filename=item["filename"],
@@ -421,6 +431,15 @@ async def create_complaint(
         ))
     db.add(complaint)
     try:
+        db.flush()
+        db.add(ComplaintAssignmentHistory(
+            complaint_pk=complaint.id,
+            from_username=None,
+            to_username=complaint.assigned_to,
+            department=complaint.department,
+            actor_username="system",
+            action="auto_assigned" if assignee else "queued_unassigned",
+        ))
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -433,7 +452,7 @@ async def create_complaint(
 
 
 @app.get("/api/complaints", response_model=list[ComplaintOut])
-def list_complaints(request: Request, status: str | None = None, severity: str | None = None, category: str | None = None, limit: int = 100, db: Session = Depends(get_db)):
+def list_complaints(request: Request, status: str | None = None, severity: str | None = None, category: str | None = None, unassigned: bool = False, limit: int = 100, db: Session = Depends(get_db)):
     identity_type, identity = current_identity(request, db)
     query = db.query(Complaint)
     if identity_type == "passenger":
@@ -446,6 +465,10 @@ def list_complaints(request: Request, status: str | None = None, severity: str |
         query = query.filter(Complaint.severity == severity)
     if category:
         query = query.filter(Complaint.category == category)
+    if unassigned:
+        if identity_type != "staff":
+            raise HTTPException(403, detail="Only authorized staff can view the unassigned queue")
+        query = query.filter(Complaint.assigned_to.is_(None))
     return query.order_by(Complaint.priority_score.desc(), Complaint.created_at.desc()).limit(min(max(limit, 1), 500)).all()
 
 
@@ -473,16 +496,53 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
     if not complaint:
         raise HTTPException(404, "Complaint not found")
     complaint.status = payload.status
-    if payload.assigned_to is not None:
-        complaint.assigned_to = payload.assigned_to
-    if payload.department is not None:
-        complaint.department = payload.department
     complaint.human_reviewed = payload.human_reviewed
     complaint.updated_at = datetime.now(timezone.utc)
-    db.add(AuditLog(actor=actor.username, action="complaint_status_updated", complaint_id=complaint_id, details=json.dumps({"status": payload.status, "assigned_to": payload.assigned_to, "department": payload.department, "human_reviewed": payload.human_reviewed})))
+    db.add(AuditLog(actor=actor.username, action="complaint_status_updated", complaint_id=complaint_id, details=json.dumps({"status": payload.status, "human_reviewed": payload.human_reviewed})))
     db.commit()
     db.refresh(complaint)
     return complaint
+
+
+@app.patch("/api/complaints/{complaint_id}/assignment", response_model=ComplaintOut)
+def update_assignment(complaint_id: str, payload: AssignmentUpdate, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    target = None
+    if payload.assigned_to is not None:
+        target = db.query(StaffUser).filter(
+            StaffUser.username == payload.assigned_to,
+            StaffUser.role == "staff",
+            StaffUser.enabled.is_(True),
+            StaffUser.available.is_(True),
+            StaffUser.department == payload.department,
+        ).first()
+        if target is None:
+            raise HTTPException(422, "Assignee must be enabled, available staff in the selected department")
+    previous_user, previous_department = complaint.assigned_to, complaint.department
+    complaint.assigned_to, complaint.department = payload.assigned_to, payload.department
+    complaint.updated_at = datetime.now(timezone.utc)
+    action = "reassigned" if previous_user and payload.assigned_to != previous_user else "assigned"
+    db.add(ComplaintAssignmentHistory(
+        complaint_pk=complaint.id, from_username=previous_user, to_username=payload.assigned_to,
+        department=payload.department, actor_username=actor.username, action=action,
+    ))
+    db.add(AuditLog(actor=actor.username, action="complaint_" + action, complaint_id=complaint_id,
+                    details=json.dumps({"from": previous_user, "to": payload.assigned_to, "from_department": previous_department, "department": payload.department})))
+    db.commit()
+    db.refresh(complaint)
+    return complaint
+
+
+@app.get("/api/complaints/{complaint_id}/assignment-history")
+def assignment_history(complaint_id: str, request: Request, db: Session = Depends(get_db)):
+    require_roles(request, db, "admin", "staff", "viewer")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    return db.query(ComplaintAssignmentHistory).filter(ComplaintAssignmentHistory.complaint_pk == complaint.id).order_by(ComplaintAssignmentHistory.created_at.asc()).all()
 
 
 @app.post("/api/complaints/{complaint_id}/feedback")
@@ -523,6 +583,7 @@ def public_config(db: Session = Depends(get_db)):
         "auth_configured": staff_auth_configured(),
         "staff_auth_configured": bool(staff_auth_configured() and db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count()),
         "supported_formats": list(ALLOWED_EXTENSIONS.keys()),
+        "departments": list(ROUTING_CONTACTS),
         "optional_capabilities": {
             "clip_image_model_enabled": settings.enable_clip,
             "whisper_audio_transcription_enabled": settings.enable_whisper,
