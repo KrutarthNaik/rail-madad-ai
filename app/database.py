@@ -1,6 +1,6 @@
 import os
 
-from sqlalchemy import Index, create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.config import get_settings
@@ -32,8 +32,6 @@ def get_db():
 
 def migrate_auth_schema() -> None:
     """Add passenger ownership without rebuilding or deleting existing complaints."""
-    from app.models import Complaint
-
     columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
     if "passenger_user_id" not in columns:
         with engine.begin() as connection:
@@ -41,4 +39,10 @@ def migrate_auth_schema() -> None:
                 "ALTER TABLE complaints ADD COLUMN passenger_user_id INTEGER "
                 "REFERENCES passenger_users(id)"
             ))
-    Index("ix_complaints_passenger_user_id", Complaint.passenger_user_id).create(engine, checkfirst=True)
+    indexes = {index["name"] for index in inspect(engine).get_indexes("complaints")}
+    if "ix_complaints_passenger_user_id" not in indexes:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "CREATE INDEX ix_complaints_passenger_user_id "
+                "ON complaints (passenger_user_id)"
+            ))

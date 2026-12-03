@@ -7,9 +7,11 @@ This status is based on the repository source and documentation. It describes th
 - Passenger registration and sign-in, plus railway staff and administrator sign-in, using PBKDF2 password hashes and HS256 JWTs in HttpOnly, SameSite=Strict cookies.
 - Role based access for administrator, staff, and viewer accounts. Passengers can submit and access only complaints linked to their account; staff can review all complaints, while staff and administrator roles can update complaint status. Administrators manage staff accounts.
 - Existing complaint records are preserved during schema migration; records created before passenger ownership was added remain unassigned and are accessible only to authorized staff.
-- Complaint submission with text and optional image, video, or audio uploads; SQLite by default, with PostgreSQL configuration support.
+- Complaint submission supports text and up to five image, audio, or video attachments, with description-or-file validation, size limits, image decoding and media signature checks, attachment previews/removal, and duplicate-click protection.
+- Uploaded files are stored outside the public static directory or in private Vercel Blob storage. Only authorized complaint responses expose attachment metadata; no public media-serving route exists.
+- Complaint submission with SQLite by default and PostgreSQL configuration support.
 - Rule based category, urgency, and department suggestions; tracking, feedback, dashboard analytics, and a preliminary rule based passenger assistant.
-- Targeted auth and authorization tests plus existing regression tests pass (`11 passed`).
+- Targeted auth, authorization, complaint validation, and upload tests plus existing regression tests pass (`19 passed`).
 
 ## Partial
 

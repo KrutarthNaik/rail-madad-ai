@@ -1,10 +1,17 @@
 const $ = (selector) => document.querySelector(selector);
 let staffRole = '';
+let selectedAttachments = [];
+let attachmentPreviewUrls = [];
+let maxAttachmentBytes = 25 * 1024 * 1024;
+let submissionInProgress = false;
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js').catch(() => {}));
 const api = async (url, options = {}) => {
   const response = await fetch(url, options);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const detail = Array.isArray(data.detail) ? data.detail.map(item => item.msg || 'Invalid value').join('. ') : data.detail;
+    throw new Error(detail || `Request failed (${response.status})`);
+  }
   return data;
 };
 
@@ -24,6 +31,9 @@ function setPassengerView(signedIn, email = '') {
   $('#passenger-complaint-area').classList.toggle('hidden', !signedIn);
   $('#passenger-tracking-card').classList.toggle('hidden', !signedIn);
   if (!signedIn) {
+    selectedAttachments = [];
+    $('#complaint-form').reset();
+    renderAttachmentPreviews();
     $('#result-card').classList.add('hidden');
     $('#result-card').replaceChildren();
     $('#track-result').classList.add('hidden');
@@ -75,30 +85,82 @@ function renderResult(item) {
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-$('#media-file').addEventListener('change', (event) => {
-  const file = event.target.files[0];
-  $('#file-name').textContent = file ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB` : 'No file selected';
+function renderAttachmentPreviews() {
+  attachmentPreviewUrls.forEach(url => URL.revokeObjectURL(url));
+  attachmentPreviewUrls = [];
+  const list = $('#attachment-list');
+  list.classList.toggle('hidden', selectedAttachments.length === 0);
+  list.innerHTML = selectedAttachments.map((file, index) => {
+    const ext = file.name.split('.').pop().toLowerCase();
+    const kind = ['jpg','jpeg','png','webp'].includes(ext) ? 'image' : ['mp4','mov','avi','mkv'].includes(ext) ? 'video' : 'audio';
+    const url = URL.createObjectURL(file);
+    attachmentPreviewUrls.push(url);
+    const preview = kind === 'image' ? `<img src="${url}" alt="Preview of ${escapeHtml(file.name)}"/>` : kind === 'video' ? `<video src="${url}" controls preload="metadata"></video>` : `<audio src="${url}" controls preload="metadata"></audio>`;
+    return `<div class="attachment-preview-card"><div class="attachment-preview-media">${preview}</div><div class="attachment-preview-info"><b title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</b><small>${(file.size / 1024 / 1024).toFixed(2)} MB</small></div><button type="button" class="attachment-remove" data-remove-attachment="${index}" aria-label="Remove ${escapeHtml(file.name)}">Remove</button></div>`;
+  }).join('');
+  list.querySelectorAll('[data-remove-attachment]').forEach(button => button.addEventListener('click', () => {
+    selectedAttachments.splice(Number(button.dataset.removeAttachment), 1);
+    renderAttachmentPreviews();
+  }));
+}
+
+$('#media-file').addEventListener('change', event => {
+  const incoming = Array.from(event.target.files || []);
+  event.target.value = '';
+  if (selectedAttachments.length + incoming.length > 5) {
+    showMessage('Choose no more than 5 attachments.', 'error');
+    return;
+  }
+  const allowed = new Set(['jpg','jpeg','png','webp','mp4','mov','avi','mkv','mp3','wav','m4a','aac','ogg']);
+  const invalid = incoming.find(file => !allowed.has(file.name.split('.').pop().toLowerCase()));
+  if (invalid) {
+    showMessage(`${invalid.name} has an unsupported file type. Choose an image, audio or video file from the accepted formats.`, 'error');
+    return;
+  }
+  if (incoming.some(file => file.size === 0)) {
+    showMessage('An attachment is empty. Remove it and choose a non-empty file.', 'error');
+    return;
+  }
+  const total = [...selectedAttachments, ...incoming].reduce((sum, file) => sum + file.size, 0);
+  if (total > maxAttachmentBytes) {
+    showMessage(`Combined attachments exceed the ${Math.round(maxAttachmentBytes / 1024 / 1024)} MB upload limit.`, 'error');
+    return;
+  }
+  selectedAttachments.push(...incoming);
+  $('#submit-message').classList.add('hidden');
+  renderAttachmentPreviews();
 });
 
 $('#complaint-form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (submissionInProgress) return;
+  const form = event.currentTarget;
+  if (!form.elements.description.value.trim() && selectedAttachments.length === 0) {
+    showMessage('Enter a complaint description or attach at least one file.', 'error');
+    return;
+  }
+  submissionInProgress = true;
   const button = $('#submit-btn');
   button.disabled = true;
-  button.textContent = 'Analysing…';
+  button.textContent = 'Submitting…';
   $('#result-card').classList.add('hidden');
   try {
-    const formData = new FormData(event.currentTarget);
+    const formData = new FormData(form);
+    formData.delete('files');
+    formData.delete('file');
+    selectedAttachments.forEach(file => formData.append('files', file, file.name));
     const result = await api('/api/complaints', { method: 'POST', body: formData });
     renderResult(result);
     showMessage(`Complaint ${result.complaint_id} was registered. Save this ID to track the complaint.`, 'success');
-    event.currentTarget.reset();
-    $('#file-name').textContent = 'No file selected';
-    await refreshDashboard();
+    form.reset();
+    selectedAttachments = [];
+    renderAttachmentPreviews();
   } catch (error) {
     showMessage(error.message, 'error');
   } finally {
+    submissionInProgress = false;
     button.disabled = false;
-    button.innerHTML = 'Analyse & register <span>→</span>';
+    button.innerHTML = 'Submit complaint <span>→</span>';
   }
 });
 
@@ -257,6 +319,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
   try {
     const config = await api('/api/config');
     $('#max-upload').textContent = config.max_upload_mb;
+    maxAttachmentBytes = config.max_upload_mb * 1024 * 1024;
     if (!config.auth_configured) {
       $('#passenger-auth-message').textContent = 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.';
       document.querySelectorAll('#passenger-auth-forms button').forEach(button => { button.disabled = true; });

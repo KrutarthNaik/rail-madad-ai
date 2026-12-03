@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 import json
-import mimetypes
+from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -14,20 +14,16 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.database import Base, engine, get_db, migrate_auth_schema
-from app.models import AuditLog, Complaint, PassengerUser, StaffUser
+from app.models import AuditLog, Complaint, ComplaintAttachment, PassengerUser, StaffUser
 from app.schemas import AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_media
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
 from app.services.routing import route_complaint
+from app.services.uploads import ALLOWED_EXTENSIONS, MAX_ATTACHMENTS, validate_upload
 
 settings = get_settings()
-ALLOWED_EXTENSIONS = {
-    ".jpg": "image", ".jpeg": "image", ".png": "image", ".webp": "image",
-    ".mp4": "video", ".mov": "video", ".avi": "video", ".mkv": "video",
-    ".mp3": "audio", ".wav": "audio", ".m4a": "audio", ".aac": "audio", ".ogg": "audio",
-}
 
 
 @asynccontextmanager
@@ -237,52 +233,88 @@ async def create_complaint(
     journey_to: str | None = Form(default=None),
     description: str | None = Form(default=None),
     file: UploadFile | None = File(default=None),
+    files: list[UploadFile] | None = File(default=None),
     db: Session = Depends(get_db),
 ):
     passenger = require_passenger(request, db)
     enforce_rate_limit(request, "complaint_submit", 20)
-    saved_path: Path | None = None
-    media_bytes: bytes | None = None
-    persistent_media_path: str | None = None
-    media_type = "text"
-    original_filename = None
+    uploads = [item for item in (files or []) if item.filename]
     if file and file.filename:
-        if settings.vercel_deployment and not settings.blob_store_id:
-            raise HTTPException(503, "Persistent media storage is not configured for this deployment")
-        ext = Path(file.filename).suffix.lower()
-        if ext not in ALLOWED_EXTENSIONS:
-            raise HTTPException(400, "Unsupported file type. Upload JPG, PNG, WEBP, MP4, MOV, MP3, WAV, M4A or OGG.")
-        media_bytes = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
-        if len(media_bytes) > settings.max_upload_mb * 1024 * 1024:
-            raise HTTPException(413, f"File exceeds {settings.max_upload_mb} MB limit.")
-        if not media_bytes:
-            raise HTTPException(400, "Uploaded file is empty.")
-        media_type = ALLOWED_EXTENSIONS[ext]
-        original_filename = Path(file.filename).name[:255]
-        safe_name = f"{uuid4().hex}{ext}"
-        saved_path = settings.upload_dir / safe_name
-        saved_path.write_bytes(media_bytes)
+        uploads.append(file)
+    if len(uploads) > MAX_ATTACHMENTS:
+        raise HTTPException(400, f"Choose no more than {MAX_ATTACHMENTS} attachments.")
+    clean_description = (description or "").strip()
+    if not clean_description and not uploads:
+        raise HTTPException(422, "Enter a complaint description or attach at least one file.")
 
+    max_total_bytes = settings.max_upload_mb * 1024 * 1024
+    total_bytes = 0
+    validated_uploads: list[dict[str, Any]] = []
+    for upload in uploads:
+        remaining = max_total_bytes - total_bytes
+        content = await upload.read(remaining + 1)
+        if len(content) > remaining:
+            raise HTTPException(413, f"Combined attachment size exceeds the {settings.max_upload_mb} MB upload limit.")
+        media_type, content_type = validate_upload(upload.filename, content, max_total_bytes)
+        filename = Path(upload.filename.replace("\\", "/")).name[:255]
+        validated_uploads.append({
+            "filename": filename,
+            "media_type": media_type,
+            "content_type": content_type,
+            "content": content,
+        })
+        total_bytes += len(content)
+
+    if settings.vercel_deployment and validated_uploads and not settings.blob_store_id:
+        raise HTTPException(503, "Persistent media storage is not configured for this deployment")
+
+    saved_paths: list[Path] = []
+    for item in validated_uploads:
+        safe_name = f"{uuid4().hex}{Path(item['filename']).suffix.lower()}"
+        saved_paths.append(settings.upload_dir / safe_name)
     try:
-        result = analyse_media(saved_path, media_type, description or "")
+        for path, item in zip(saved_paths, validated_uploads):
+            path.write_bytes(item["content"])
+        if validated_uploads:
+            result = analyse_media(saved_paths[0], validated_uploads[0]["media_type"], clean_description)
+        else:
+            result = analyse_media(None, "text", clean_description)
+    except OSError as exc:
+        for path in saved_paths:
+            path.unlink(missing_ok=True)
+        raise HTTPException(500, "The attachment could not be stored. Please try again.") from exc
+    except Exception:
+        if not settings.vercel_deployment:
+            for path in saved_paths:
+                path.unlink(missing_ok=True)
+        raise
     finally:
-        if settings.vercel_deployment and saved_path:
-            saved_path.unlink(missing_ok=True)
-    classification = result["classification"]
-    routing = route_complaint(classification.category, classification.department)
+        if settings.vercel_deployment:
+            for path in saved_paths:
+                path.unlink(missing_ok=True)
+
     complaint_id = "RM-" + datetime.now(timezone.utc).strftime("%Y%m%d") + "-" + uuid4().hex[:16].upper()
-    if settings.vercel_deployment and saved_path and media_bytes is not None:
+    stored_paths: list[str] = [str(path) for path in saved_paths]
+    if settings.vercel_deployment and validated_uploads:
         try:
             from vercel import blob
-            blob_result = await blob.put_blob(
-                f"complaints/{complaint_id}/{saved_path.name}",
-                media_bytes,
-                access="private",
-                content_type=mimetypes.guess_type(saved_path.name)[0] or "application/octet-stream",
-            )
-            persistent_media_path = "vercel-blob:" + blob_result.pathname
+            stored_paths = []
+            for path, item in zip(saved_paths, validated_uploads):
+                blob_result = await blob.put_blob(
+                    f"complaints/{complaint_id}/{uuid4().hex}{path.suffix}",
+                    item["content"],
+                    access="private",
+                    content_type=item["content_type"],
+                )
+                stored_paths.append("vercel-blob:" + blob_result.pathname)
         except Exception as exc:
             raise HTTPException(502, f"Private media storage failed ({type(exc).__name__}). Complaint was not saved.") from exc
+
+    media_type = validated_uploads[0]["media_type"] if validated_uploads else "text"
+    original_filename = validated_uploads[0]["filename"] if validated_uploads else None
+    primary_media_path = stored_paths[0] if stored_paths else None
+    classification = result["classification"]
+    routing = route_complaint(classification.category, classification.department)
     summary = classification.summary
     if train_number:
         summary += f" Train: {train_number}."
@@ -302,10 +334,10 @@ async def create_complaint(
         seat_number=seat_number,
         journey_from=journey_from,
         journey_to=journey_to,
-        description=description,
+        description=clean_description or None,
         media_type=media_type,
         media_filename=original_filename,
-        media_path=persistent_media_path or (str(saved_path) if saved_path else None),
+        media_path=primary_media_path,
         transcript=result["transcript"],
         ocr_text=result["ocr_text"],
         extracted_metadata=json.dumps(result["metadata"], ensure_ascii=False, default=str),
@@ -320,8 +352,23 @@ async def create_complaint(
         status="Submitted",
         human_reviewed=False,
     )
+    for item, storage_path in zip(validated_uploads, stored_paths):
+        complaint.attachments.append(ComplaintAttachment(
+            filename=item["filename"],
+            media_type=item["media_type"],
+            content_type=item["content_type"],
+            size_bytes=len(item["content"]),
+            storage_path=storage_path,
+        ))
     db.add(complaint)
-    db.commit()
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        if not settings.vercel_deployment:
+            for path in saved_paths:
+                path.unlink(missing_ok=True)
+        raise HTTPException(500, "The complaint could not be saved. Please retry your submission.") from exc
     db.refresh(complaint)
     return complaint
 

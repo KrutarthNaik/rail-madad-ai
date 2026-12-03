@@ -2,10 +2,20 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class ComplaintAttachmentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    filename: str
+    media_type: str
+    content_type: str
+    size_bytes: int
+
+
 class ComplaintOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     complaint_id: str
+    attachments: list[ComplaintAttachmentOut] = Field(default_factory=list)
     passenger_name: str | None
     train_number: str | None
     coach_number: str | None
