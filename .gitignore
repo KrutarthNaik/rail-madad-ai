@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.cache/
+cache/
 .venv/
 venv/
 .vercel/
@@ -15,3 +17,15 @@ rail_madad.db
 data/
 *.log
 .DS_Store
+models/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.onnx
+*.ckpt
+build/
+dist/
+*.egg-info/
+.coverage
+htmlcov/
