@@ -15,7 +15,10 @@ This status is based on the repository source and documentation. It describes th
 - Existing classifier categories route to their configured departments, with the existing critical emergency route preserved. Enabled, available staff with a matching department receive new complaints by lowest active workload; complaints remain in an administrator-visible unassigned queue when no eligible staff member exists.
 - Administrators can reassign or unassign complaints. Assignment history records automatic assignment, queueing, assignment, and reassignment. Staff department and availability can be managed in the existing staff dashboard; complaint dashboards show department and assignee.
 - Legacy staff accounts are preserved during additive department/availability schema migration. Assignment changes are administrator-only; status updates cannot change assignment fields.
-- Targeted auth, authorization, complaint validation, upload, journey identification, and routing/assignment tests plus existing regression tests pass (`46 passed`; one existing Starlette/httpx deprecation warning).
+- Complaint statuses follow explicit valid transitions. Status events are timestamped and actor-attributed; existing records receive a current-status snapshot on startup when prior history is unavailable. Passenger tracking displays status, department, assignee, timestamps, a progress indicator, and status history.
+- Persistent in-app notifications are scoped to the passenger account or staff recipient, support unread/read state, and are refreshed by 15-second polling. Assignment and status changes notify passengers; assignment and escalation events notify staff.
+- Email and SMS provider protocols are available for future configuration. No external delivery provider or credentials are configured, and no email/SMS is sent.
+- Targeted auth, authorization, complaint validation, upload, journey identification, routing/assignment, status transition, tracking, and notification tests plus existing regression tests pass (`49 passed`; one existing Starlette/httpx deprecation warning).
 
 ## Partial
 

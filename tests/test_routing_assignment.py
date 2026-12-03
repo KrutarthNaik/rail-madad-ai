@@ -10,12 +10,14 @@ from app import database, main
 from app.database import Base, get_db
 from app.models import Complaint, ComplaintAssignmentHistory, StaffUser
 from app.security import hash_password
+from app.security import _rate_limit_events
 from app.services.classifier import CATEGORY_RULES
 from app.services.routing import ROUTING_CONTACTS, route_complaint
 
 
 @pytest.fixture
 def routing_client(monkeypatch):
+    _rate_limit_events.clear()
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     testing_session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
@@ -129,7 +131,7 @@ def test_staff_status_updates_cannot_change_assignment(routing_client):
     db = session_factory()
     db.add(StaffUser(username="worker", password_hash=hash_password("staff-password-123"), role="staff", department="Housekeeping"))
     db.add(StaffUser(username="other", password_hash="x", role="staff", department="Housekeeping"))
-    db.add(Complaint(complaint_id="c1", category="Cleanliness", department="Housekeeping", assigned_to="worker", status="Submitted"))
+    db.add(Complaint(complaint_id="c1", category="Cleanliness", department="Housekeeping", assigned_to="worker", status="Assigned"))
     db.commit()
     db.close()
     assert http.post("/api/staff/login", json={"username": "worker", "password": "staff-password-123"}).status_code == 200

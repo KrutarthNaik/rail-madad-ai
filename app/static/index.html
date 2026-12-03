@@ -82,6 +82,7 @@
         <div class="card tracking-card hidden" id="passenger-tracking-card">
           <div><strong>Track a complaint</strong><small>Enter the complaint ID from your acknowledgment to view its latest status and leave feedback.</small></div>
           <form id="track-form" class="track-form"><input id="track-id" placeholder="e.g. RM-20261109-ABC123" required /><button class="btn btn-primary" type="submit">Track complaint</button></form>
+          <div id="passenger-notification-panel" class="notification-panel" aria-live="polite"></div>
           <div id="track-result" class="track-result hidden"></div>
         </div>
       </section>
@@ -97,6 +98,7 @@
           <strong>Staff sign in</strong><span id="staff-auth-message" class="micro-copy">Sign in to view complaints and analytics.</span>
           <div class="staff-login-fields"><input name="username" autocomplete="username" placeholder="Staff username" required/><input name="password" type="password" autocomplete="current-password" placeholder="Password" required/><button class="btn btn-primary" type="submit">Sign in</button><button class="update-btn hidden" id="staff-logout" type="button">Sign out</button></div>
         </form>
+        <div id="staff-notification-panel" class="card notification-panel hidden" aria-live="polite"></div>
         <section id="staff-user-admin" class="card user-admin hidden">
           <div><strong>Staff accounts</strong><small>Create accounts and change roles or access.</small></div>
           <form id="staff-user-form" class="staff-user-form"><input name="username" placeholder="Username" required minlength="3"/><input name="password" type="password" placeholder="Temporary password (12+ characters)" required minlength="12"/><select name="role"><option value="staff">Staff</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select><select name="department" id="new-staff-department"><option value="">No department</option></select><label><input name="available" type="checkbox" checked/> Available</label><button class="update-btn" type="submit">Add account</button></form>

@@ -14,18 +14,33 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.database import Base, engine, get_db, migrate_assignment_schema, migrate_auth_schema, migrate_journey_schema
-from app.models import AuditLog, Complaint, ComplaintAssignmentHistory, ComplaintAttachment, PassengerUser, StaffUser
-from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.models import AuditLog, Complaint, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, StaffUser
+from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_media
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
 from app.services.routing import ROUTING_CONTACTS, route_complaint
 from app.services.assignment import choose_staff
+from app.services.notifications import add_notification, notify_staff_of_escalation
 from app.services.uploads import ALLOWED_EXTENSIONS, MAX_ATTACHMENTS, validate_upload
 from app.services.journey import get_journey_provider, is_valid_pnr, mask_pnr
 
 settings = get_settings()
+
+STATUS_TRANSITIONS = {
+    "Submitted": {"Under Review", "Assigned", "Escalated"},
+    "Assigned": {"Under Review", "In Progress", "Escalated"},
+    "Under Review": {"Assigned", "In Progress", "Resolved", "Escalated"},
+    "In Progress": {"Under Review", "Resolved", "Escalated"},
+    "Escalated": {"Under Review", "Assigned", "In Progress", "Resolved"},
+    "Resolved": {"In Progress", "Closed"},
+    "Closed": set(),
+}
+STATUS_PROGRESS = {
+    "Submitted": 10, "Assigned": 25, "Under Review": 35,
+    "Escalated": 50, "In Progress": 65, "Resolved": 90, "Closed": 100,
+}
 
 
 @asynccontextmanager
@@ -39,6 +54,15 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         bootstrap_admin(db)
+        history_complaint_ids = {row[0] for row in db.query(ComplaintStatusHistory.complaint_pk).distinct().all()}
+        for existing in db.query(Complaint).all():
+            if existing.id not in history_complaint_ids:
+                db.add(ComplaintStatusHistory(
+                    complaint_pk=existing.id, from_status=None, to_status=existing.status,
+                    actor_username="system", note="Current status snapshot; earlier history unavailable.",
+                    created_at=existing.created_at,
+                ))
+        db.commit()
         if settings.app_env == "production":
             validate_production_settings(db)
     finally:
@@ -381,6 +405,7 @@ async def create_complaint(
     primary_media_path = stored_paths[0] if stored_paths else None
     classification = result["classification"]
     routing = route_complaint(classification.category, classification.department)
+    assignee = choose_staff(db, routing["department"])
     summary = classification.summary
     if train_number:
         summary += f" Train: {train_number}."
@@ -416,10 +441,10 @@ async def create_complaint(
         ai_confidence=classification.confidence,
         ai_method=result["ai_method"],
         ai_summary=summary,
-        status="Submitted",
+        status="Assigned" if assignee else "Submitted",
         human_reviewed=False,
     )
-    assignee = choose_staff(db, routing["department"])
+    # `assignee` is selected against current active workload before inserting the case.
     complaint.assigned_to = assignee.username if assignee else None
     for item, storage_path in zip(validated_uploads, stored_paths):
         complaint.attachments.append(ComplaintAttachment(
@@ -440,6 +465,13 @@ async def create_complaint(
             actor_username="system",
             action="auto_assigned" if assignee else "queued_unassigned",
         ))
+        db.add(ComplaintStatusHistory(
+            complaint_pk=complaint.id, from_status=None, to_status=complaint.status,
+            actor_username="system", note="Complaint submitted.",
+        ))
+        if assignee:
+            message = f"Complaint {complaint.complaint_id} was assigned to {assignee.username}."
+            add_notification(db, complaint, "assigned", "Complaint assigned", message, passenger=True, staff_username=assignee.username)
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -483,22 +515,51 @@ def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get
             raise HTTPException(404, "Complaint not found")
     elif identity.role not in {"admin", "staff", "viewer"}:
         raise HTTPException(status_code=403, detail="Your staff role does not allow this action")
-    return complaint
+    history = db.query(ComplaintStatusHistory).filter(
+        ComplaintStatusHistory.complaint_pk == complaint.id,
+    ).order_by(ComplaintStatusHistory.created_at.asc(), ComplaintStatusHistory.id.asc()).all()
+    return {
+        "complaint_id": complaint.complaint_id,
+        "category": complaint.category,
+        "severity": complaint.severity,
+        "department": complaint.department,
+        "status": complaint.status,
+        "assigned_to": complaint.assigned_to,
+        "progress_percent": STATUS_PROGRESS.get(complaint.status, 0),
+        "status_history": history,
+        "created_at": complaint.created_at,
+        "updated_at": complaint.updated_at,
+    }
 
 
 @app.patch("/api/complaints/{complaint_id}/status", response_model=ComplaintOut)
 def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db: Session = Depends(get_db)):
     actor = require_roles(request, db, "admin", "staff")
-    allowed = {"Submitted", "Under Review", "Assigned", "In Progress", "Resolved", "Closed", "Escalated"}
-    if payload.status not in allowed:
-        raise HTTPException(400, f"Status must be one of: {', '.join(sorted(allowed))}")
+    if payload.status not in STATUS_TRANSITIONS:
+        raise HTTPException(400, f"Status must be one of: {', '.join(sorted(STATUS_TRANSITIONS))}")
     complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
     if not complaint:
         raise HTTPException(404, "Complaint not found")
+    previous_status = complaint.status
+    if payload.status == "Assigned" and payload.status != previous_status and complaint.assigned_to is None:
+        raise HTTPException(409, "Assign an eligible staff member before marking this complaint as Assigned.")
+    if payload.status != previous_status and payload.status not in STATUS_TRANSITIONS.get(previous_status, set()):
+        allowed = ", ".join(sorted(STATUS_TRANSITIONS.get(previous_status, set()))) or "no further transitions"
+        raise HTTPException(409, f"Cannot change status from {previous_status} to {payload.status}. Allowed next statuses: {allowed}.")
     complaint.status = payload.status
     complaint.human_reviewed = payload.human_reviewed
     complaint.updated_at = datetime.now(timezone.utc)
     db.add(AuditLog(actor=actor.username, action="complaint_status_updated", complaint_id=complaint_id, details=json.dumps({"status": payload.status, "human_reviewed": payload.human_reviewed})))
+    if payload.status != previous_status:
+        db.add(ComplaintStatusHistory(
+            complaint_pk=complaint.id, from_status=previous_status, to_status=payload.status,
+            actor_username=actor.username,
+        ))
+        event = "resolved" if payload.status == "Resolved" else "updated"
+        title = "Complaint resolved" if event == "resolved" else "Complaint status updated"
+        add_notification(db, complaint, event, title, f"Complaint {complaint.complaint_id} status: {payload.status}.", passenger=True)
+        if payload.status == "Escalated":
+            notify_staff_of_escalation(db, complaint)
     db.commit()
     db.refresh(complaint)
     return complaint
@@ -531,6 +592,9 @@ def update_assignment(complaint_id: str, payload: AssignmentUpdate, request: Req
     ))
     db.add(AuditLog(actor=actor.username, action="complaint_" + action, complaint_id=complaint_id,
                     details=json.dumps({"from": previous_user, "to": payload.assigned_to, "from_department": previous_department, "department": payload.department})))
+    if payload.assigned_to != previous_user and payload.assigned_to is not None:
+        message = f"Complaint {complaint.complaint_id} was assigned to {payload.assigned_to}."
+        add_notification(db, complaint, "assigned", "Complaint assigned", message, passenger=True, staff_username=payload.assigned_to)
     db.commit()
     db.refresh(complaint)
     return complaint
@@ -543,6 +607,36 @@ def assignment_history(complaint_id: str, request: Request, db: Session = Depend
     if complaint is None:
         raise HTTPException(404, "Complaint not found")
     return db.query(ComplaintAssignmentHistory).filter(ComplaintAssignmentHistory.complaint_pk == complaint.id).order_by(ComplaintAssignmentHistory.created_at.asc()).all()
+
+
+@app.get("/api/notifications", response_model=list[InAppNotificationOut])
+def list_notifications(request: Request, unread_only: bool = False, limit: int = 50, db: Session = Depends(get_db)):
+    identity_type, identity = current_identity(request, db)
+    query = db.query(InAppNotification)
+    if identity_type == "passenger":
+        query = query.filter(InAppNotification.recipient_type == "passenger", InAppNotification.passenger_user_id == identity.id)
+    else:
+        query = query.filter(InAppNotification.recipient_type == "staff", InAppNotification.staff_username == identity.username)
+    if unread_only:
+        query = query.filter(InAppNotification.is_read.is_(False))
+    return query.order_by(InAppNotification.created_at.desc(), InAppNotification.id.desc()).limit(min(max(limit, 1), 100)).all()
+
+
+@app.patch("/api/notifications/{notification_id}/read", response_model=InAppNotificationOut)
+def mark_notification_read(notification_id: int, request: Request, db: Session = Depends(get_db)):
+    identity_type, identity = current_identity(request, db)
+    query = db.query(InAppNotification).filter(InAppNotification.id == notification_id)
+    if identity_type == "passenger":
+        query = query.filter(InAppNotification.recipient_type == "passenger", InAppNotification.passenger_user_id == identity.id)
+    else:
+        query = query.filter(InAppNotification.recipient_type == "staff", InAppNotification.staff_username == identity.username)
+    notification = query.first()
+    if notification is None:
+        raise HTTPException(404, "Notification not found")
+    notification.is_read = True
+    db.commit()
+    db.refresh(notification)
+    return notification
 
 
 @app.post("/api/complaints/{complaint_id}/feedback")

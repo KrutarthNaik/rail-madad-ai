@@ -2,6 +2,8 @@ const $ = (selector) => document.querySelector(selector);
 let staffRole = '';
 let staffUsers = [];
 let departmentNames = [];
+let passengerSignedIn = false;
+let notificationTimer = null;
 let selectedAttachments = [];
 let attachmentPreviewUrls = [];
 let maxAttachmentBytes = 25 * 1024 * 1024;
@@ -28,6 +30,7 @@ function escapeHtml(value = '') {
 }
 
 function setPassengerView(signedIn, email = '') {
+  passengerSignedIn = signedIn;
   $('#passenger-auth-forms').classList.toggle('hidden', signedIn);
   $('#passenger-logout').classList.toggle('hidden', !signedIn);
   $('#passenger-complaint-area').classList.toggle('hidden', !signedIn);
@@ -52,6 +55,7 @@ async function passengerAuth(form, endpoint) {
   staffRole = '';
   setStaffView(false);
   setPassengerView(true, identity.email);
+  startNotificationPolling();
 }
 
 $('#passenger-login').addEventListener('submit', async event => {
@@ -69,6 +73,8 @@ $('#passenger-register').addEventListener('submit', async event => {
 $('#passenger-logout').addEventListener('click', async () => {
   await api('/api/auth/logout', {method:'POST'});
   setPassengerView(false);
+  if (notificationTimer) clearInterval(notificationTimer);
+  notificationTimer = null;
 });
 
 function renderResult(item) {
@@ -216,7 +222,7 @@ function renderSeverity(items) {
 function renderComplaints(items) {
   const tbody = $('#complaint-rows');
   if (!items.length) { tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No complaints match these filters.</td></tr>'; return; }
-  const statuses = ['Submitted','Under Review','Assigned','In Progress','Resolved','Closed','Escalated'];
+  const transitions = {'Submitted':['Under Review','Assigned','Escalated'],'Assigned':['Under Review','In Progress','Escalated'],'Under Review':['Assigned','In Progress','Resolved','Escalated'],'In Progress':['Under Review','Resolved','Escalated'],'Escalated':['Under Review','Assigned','In Progress','Resolved'],'Resolved':['In Progress','Closed'],'Closed':[]};
   tbody.innerHTML = items.map(item => `<tr>
     <td>${escapeHtml(item.complaint_id)}</td>
     <td><b>${escapeHtml(item.category)}</b><br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span></td>
@@ -224,7 +230,7 @@ function renderComplaints(items) {
     <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></td>
     <td>${escapeHtml(item.department)}</td>
     <td>${staffRole === 'admin' ? `<select class="assignee-select" data-assignment-id="${escapeHtml(item.complaint_id)}"><option value="">Unassigned</option>${staffUsers.filter(user => user.role==='staff' && user.enabled && user.available && user.department===item.department).map(user => `<option value="${escapeHtml(user.username)}" ${user.username===item.assigned_to?'selected':''}>${escapeHtml(user.username)}</option>`).join('')}</select>` : escapeHtml(item.assigned_to || 'Unassigned')}</td>
-    <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}">${statuses.map(s => `<option ${s===item.status?'selected':''}>${s}</option>`).join('')}</select>`}</td>
+    <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}"><option value="${escapeHtml(item.status)}">${escapeHtml(item.status)}</option>${(transitions[item.status] || []).map(s => `<option>${escapeHtml(s)}</option>`).join('')}</select>`}</td>
     <td>${staffRole === 'viewer' ? '' : `<button class="update-btn" data-update-id="${escapeHtml(item.complaint_id)}">Save</button>`}</td>
   </tr>`).join('');
   tbody.querySelectorAll('[data-update-id]').forEach(button => button.addEventListener('click', async () => {
@@ -279,6 +285,33 @@ async function refreshDashboard() {
   }
 }
 
+function renderNotifications(container, items) {
+  if (!container) return;
+  const unread = items.filter(item => !item.is_read).length;
+  container.innerHTML = `<div class="notification-heading"><strong>Notifications</strong><small>${unread} unread</small></div>` + (items.length ? `<div class="notification-list">${items.map(item => `<div class="notification-item ${item.is_read ? 'read' : 'unread'}"><div><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.message)}</span><small>${escapeHtml(item.complaint_id)} · ${escapeHtml(new Date(item.created_at).toLocaleString())}</small></div>${item.is_read ? '' : `<button type="button" class="update-btn" data-read-notification="${item.id}">Mark read</button>`}</div>`).join('')}</div>` : '<p class="micro-copy">No notifications yet.</p>');
+  container.querySelectorAll('[data-read-notification]').forEach(button => button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await api(`/api/notifications/${button.dataset.readNotification}/read`, {method:'PATCH'});
+      await refreshNotifications();
+    } catch (_) { button.disabled = false; }
+  }));
+}
+
+async function refreshNotifications() {
+  if (!staffRole && !passengerSignedIn) return;
+  try {
+    const items = await api('/api/notifications?limit=20');
+    renderNotifications(staffRole ? $('#staff-notification-panel') : $('#passenger-notification-panel'), items);
+  } catch (_) {}
+}
+
+function startNotificationPolling() {
+  if (notificationTimer) clearInterval(notificationTimer);
+  notificationTimer = setInterval(refreshNotifications, 15000);
+  refreshNotifications();
+}
+
 $('#refresh-btn').addEventListener('click', refreshDashboard);
 $('#filter-status').addEventListener('change', refreshDashboard);
 $('#filter-severity').addEventListener('change', refreshDashboard);
@@ -291,6 +324,7 @@ function setStaffView(signedIn, username = '') {
   document.querySelectorAll('#staff-login input').forEach(input => input.classList.toggle('hidden', signedIn));
   $('#staff-auth-message').textContent = signedIn ? `Signed in as ${username} · ${staffRole}.` : 'Sign in to view complaints and analytics.';
   $('#staff-user-admin').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
+  $('#staff-notification-panel').classList.toggle('hidden', !signedIn);
 }
 
 $('#staff-login').addEventListener('submit', async event => {
@@ -303,6 +337,7 @@ $('#staff-login').addEventListener('submit', async event => {
     staffRole = user.role;
     setPassengerView(false);
     setStaffView(true, user.username);
+    startNotificationPolling();
     if (staffRole === 'admin') await loadStaffUsers();
     await refreshDashboard();
   } catch (error) { message.textContent = error.message; }
@@ -313,6 +348,8 @@ $('#staff-logout').addEventListener('click', async () => {
   staffRole = '';
   setStaffView(false);
   setPassengerView(false);
+  if (notificationTimer) clearInterval(notificationTimer);
+  notificationTimer = null;
 });
 
 function renderStaffUsers(users) {
@@ -381,12 +418,14 @@ $('#chat-form').addEventListener('submit', async (event) => {
     if (user.type === 'staff') {
       staffRole = user.role;
       setStaffView(true, user.username);
+      startNotificationPolling();
       setPassengerView(false);
       if (staffRole === 'admin') await loadStaffUsers();
       await refreshDashboard();
     } else {
       setStaffView(false);
       setPassengerView(true, user.email);
+      startNotificationPolling();
     }
   } catch (e) { setStaffView(false); setPassengerView(false); }
 })();
@@ -400,7 +439,8 @@ $('#track-form').addEventListener('submit', async (event) => {
   resultEl.textContent = 'Looking up complaint…';
   try {
     const item = await api(`/api/complaints/${encodeURIComponent(id)}`);
-    resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department</small><b>${escapeHtml(item.department)}</b></div><div><small>Priority</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></b></div></div><form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
+    const timeline = (item.status_history || []).map(entry => `<div class="status-history-item"><span><b>${escapeHtml(entry.to_status)}</b>${entry.from_status ? ` <small>from ${escapeHtml(entry.from_status)}</small>` : ''}</span><small>${escapeHtml(new Date(entry.created_at).toLocaleString())}</small></div>`).join('');
+    resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>Last updated</small><b>${escapeHtml(new Date(item.updated_at).toLocaleString())}</b></div></div><div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div><div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div><form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
     $('#feedback-form').addEventListener('submit', async (feedbackEvent) => {
       feedbackEvent.preventDefault();
       const feedback = new FormData(feedbackEvent.currentTarget).get('feedback');

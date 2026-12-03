@@ -88,6 +88,34 @@ class ComplaintAssignmentHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class ComplaintStatusHistory(Base):
+    __tablename__ = "complaint_status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    complaint_pk: Mapped[int] = mapped_column(ForeignKey("complaints.id", ondelete="CASCADE"), index=True)
+    from_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(40))
+    actor_username: Mapped[str] = mapped_column(String(120))
+    note: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class InAppNotification(Base):
+    __tablename__ = "in_app_notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    recipient_type: Mapped[str] = mapped_column(String(20), index=True)
+    passenger_user_id: Mapped[int | None] = mapped_column(ForeignKey("passenger_users.id", ondelete="CASCADE"), nullable=True, index=True)
+    staff_username: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    complaint_pk: Mapped[int] = mapped_column(ForeignKey("complaints.id", ondelete="CASCADE"), index=True)
+    complaint_id: Mapped[str] = mapped_column(String(40))
+    event: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(120))
+    message: Mapped[str] = mapped_column(String(300))
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class StaffUser(Base):
     __tablename__ = "staff_users"
 

@@ -47,16 +47,38 @@ class ComplaintOut(BaseModel):
     updated_at: datetime
 
 
+class ComplaintStatusHistoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    from_status: str | None
+    to_status: str
+    actor_username: str
+    note: str | None
+    created_at: datetime
+
+
 class ComplaintTrackingOut(BaseModel):
     """Minimum fields needed for passenger tracking; excludes complaint contents."""
-    model_config = ConfigDict(from_attributes=True)
     complaint_id: str
     category: str
     severity: str
     department: str
     status: str
+    assigned_to: str | None
+    progress_percent: int
+    status_history: list[ComplaintStatusHistoryOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+
+
+class InAppNotificationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    complaint_id: str
+    event: str
+    title: str
+    message: str
+    is_read: bool
+    created_at: datetime
 
 
 class StatusUpdate(BaseModel):
