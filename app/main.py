@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db
-from app.models import AuditLog, Complaint, StaffUser
-from app.schemas import AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
-from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, enforce_rate_limit, hash_password, require_roles, verify_login
+from app.database import Base, engine, get_db, migrate_auth_schema
+from app.models import AuditLog, Complaint, PassengerUser, StaffUser
+from app.schemas import AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_media
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
@@ -33,6 +33,7 @@ ALLOWED_EXTENSIONS = {
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    migrate_auth_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -116,7 +117,7 @@ def health(db: Session = Depends(get_db)):
 @app.post("/api/staff/login")
 def staff_login(request: Request, payload: StaffLogin, response: Response, db: Session = Depends(get_db)):
     enforce_rate_limit(request, "staff_login", 20)
-    if not settings.session_secret or db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count() == 0:
+    if not staff_auth_configured() or db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count() == 0:
         raise HTTPException(503, "Staff sign-in is not configured. Set STAFF_USERNAME, STAFF_PASSWORD, and SESSION_SECRET in .env.")
     user = verify_login(db, payload.username, payload.password)
     if user is None:
@@ -125,8 +126,43 @@ def staff_login(request: Request, payload: StaffLogin, response: Response, db: S
     return {"username": user.username, "role": user.role}
 
 
+@app.post("/api/passenger/register", status_code=201)
+def passenger_register(request: Request, payload: PassengerRegister, response: Response, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "passenger_register", 10)
+    if not staff_auth_configured():
+        raise HTTPException(503, "Authentication is not configured. Set a SESSION_SECRET of at least 32 characters.")
+    email = payload.email.strip().lower()
+    if db.query(PassengerUser).filter(PassengerUser.email == email).first():
+        raise HTTPException(409, "An account with that email already exists")
+    user = PassengerUser(email=email, password_hash=hash_password(payload.password))
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    response.set_cookie(SESSION_COOKIE, create_session(user, "passenger"), httponly=True, secure=settings.session_cookie_secure, samesite="strict", max_age=SESSION_SECONDS, path="/")
+    return {"email": user.email, "role": "passenger"}
+
+
+@app.post("/api/passenger/login")
+def passenger_login(request: Request, payload: PassengerLogin, response: Response, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "passenger_login", 20)
+    user = verify_passenger_login(db, payload.email.strip().lower(), payload.password)
+    if user is None:
+        raise HTTPException(401, "Invalid email or password")
+    response.set_cookie(SESSION_COOKIE, create_session(user, "passenger"), httponly=True, secure=settings.session_cookie_secure, samesite="strict", max_age=SESSION_SECONDS, path="/")
+    return {"email": user.email, "role": "passenger"}
+
+
+@app.get("/api/auth/session")
+def auth_session(request: Request, db: Session = Depends(get_db)):
+    user_type, user = current_identity(request, db)
+    if user_type == "staff":
+        return {"type": "staff", "username": user.username, "role": user.role}
+    return {"type": "passenger", "email": user.email, "role": "passenger"}
+
+
+@app.post("/api/auth/logout")
 @app.post("/api/staff/logout")
-def staff_logout(response: Response):
+def auth_logout(response: Response):
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
@@ -134,7 +170,7 @@ def staff_logout(response: Response):
 @app.get("/api/staff/session")
 def staff_session(request: Request, db: Session = Depends(get_db)):
     user = require_roles(request, db, "admin", "staff", "viewer")
-    return {"username": user.username, "role": user.role}
+    return {"type": "staff", "username": user.username, "role": user.role}
 
 
 @app.get("/api/staff/users", response_model=list[StaffUserOut])
@@ -180,7 +216,7 @@ def update_staff_user(username: str, payload: StaffUserUpdate, request: Request,
     if payload.password is not None:
         user.password_hash = hash_password(payload.password)
         changes["password_changed"] = True
-    if payload.password is not None or payload.enabled is not None:
+    if payload.password is not None or payload.enabled is not None or payload.role is not None:
         user.auth_version += 1
     db.add(AuditLog(actor=actor.username, action="staff_user_updated", details=json.dumps({"username": username, **changes})))
     db.commit()
@@ -203,6 +239,7 @@ async def create_complaint(
     file: UploadFile | None = File(default=None),
     db: Session = Depends(get_db),
 ):
+    passenger = require_passenger(request, db)
     enforce_rate_limit(request, "complaint_submit", 20)
     saved_path: Path | None = None
     media_bytes: bytes | None = None
@@ -256,7 +293,8 @@ async def create_complaint(
 
     complaint = Complaint(
         complaint_id=complaint_id,
-        passenger_name=passenger_name,
+        passenger_user_id=passenger.id,
+        passenger_name=passenger_name or passenger.email,
         passenger_contact=passenger_contact,
         train_number=train_number,
         train_name=train_name,
@@ -290,8 +328,12 @@ async def create_complaint(
 
 @app.get("/api/complaints", response_model=list[ComplaintOut])
 def list_complaints(request: Request, status: str | None = None, severity: str | None = None, category: str | None = None, limit: int = 100, db: Session = Depends(get_db)):
-    require_roles(request, db, "admin", "staff", "viewer")
+    identity_type, identity = current_identity(request, db)
     query = db.query(Complaint)
+    if identity_type == "passenger":
+        query = query.filter(Complaint.passenger_user_id == identity.id)
+    elif identity.role not in {"admin", "staff", "viewer"}:
+        raise HTTPException(status_code=403, detail="Your staff role does not allow this action")
     if status:
         query = query.filter(Complaint.status == status)
     if severity:
@@ -302,10 +344,16 @@ def list_complaints(request: Request, status: str | None = None, severity: str |
 
 
 @app.get("/api/complaints/{complaint_id}", response_model=ComplaintTrackingOut)
-def get_complaint(complaint_id: str, db: Session = Depends(get_db)):
+def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get_db)):
+    identity_type, identity = current_identity(request, db)
     complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
-    if not complaint:
+    if complaint is None:
         raise HTTPException(404, "Complaint not found")
+    if identity_type == "passenger":
+        if complaint.passenger_user_id != identity.id:
+            raise HTTPException(404, "Complaint not found")
+    elif identity.role not in {"admin", "staff", "viewer"}:
+        raise HTTPException(status_code=403, detail="Your staff role does not allow this action")
     return complaint
 
 
@@ -325,7 +373,7 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
         complaint.department = payload.department
     complaint.human_reviewed = payload.human_reviewed
     complaint.updated_at = datetime.now(timezone.utc)
-    db.add(AuditLog(actor=actor, action="complaint_status_updated", complaint_id=complaint_id, details=json.dumps({"status": payload.status, "assigned_to": payload.assigned_to, "department": payload.department, "human_reviewed": payload.human_reviewed})))
+    db.add(AuditLog(actor=actor.username, action="complaint_status_updated", complaint_id=complaint_id, details=json.dumps({"status": payload.status, "assigned_to": payload.assigned_to, "department": payload.department, "human_reviewed": payload.human_reviewed})))
     db.commit()
     db.refresh(complaint)
     return complaint
@@ -333,8 +381,9 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
 
 @app.post("/api/complaints/{complaint_id}/feedback")
 def submit_feedback(complaint_id: str, payload: FeedbackIn, request: Request, db: Session = Depends(get_db)):
+    passenger = require_passenger(request, db)
     enforce_rate_limit(request, "feedback", 30)
-    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id, Complaint.passenger_user_id == passenger.id).first()
     if not complaint:
         raise HTTPException(404, "Complaint not found")
     complaint.passenger_feedback = payload.feedback
@@ -365,7 +414,8 @@ def chatbot(payload: ChatRequest, request: Request):
 def public_config(db: Session = Depends(get_db)):
     return {
         "max_upload_mb": settings.max_upload_mb,
-        "staff_auth_configured": bool(settings.session_secret and db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count()),
+        "auth_configured": staff_auth_configured(),
+        "staff_auth_configured": bool(staff_auth_configured() and db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count()),
         "supported_formats": list(ALLOWED_EXTENSIONS.keys()),
         "optional_capabilities": {
             "clip_image_model_enabled": settings.enable_clip,

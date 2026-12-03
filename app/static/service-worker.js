@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rail-madad-shell-v5';
+const CACHE_NAME = 'rail-madad-shell-v6';
 const APP_SHELL = ['/', '/static/styles.css', '/static/app.js'];
 
 self.addEventListener('install', (event) => {

@@ -42,7 +42,15 @@
 
       <section class="section" id="submit">
         <div class="section-heading"><div><span class="eyebrow">01 / PASSENGER PORTAL</span><h2>Tell us what happened.</h2><p>Share the issue in the format that is easiest for you.</p></div><span class="section-index">01</span></div>
-        <div class="form-layout">
+        <div class="card passenger-auth" id="passenger-auth">
+          <strong>Passenger account</strong><span id="passenger-auth-message" class="micro-copy">Sign in or register to submit and track your complaints.</span>
+          <div id="passenger-auth-forms" class="passenger-auth-forms">
+            <form id="passenger-login" class="passenger-auth-form"><b>Sign in</b><input name="email" type="email" autocomplete="username" placeholder="Email address" required/><input name="password" type="password" autocomplete="current-password" placeholder="Password" required/><button class="btn btn-primary" type="submit">Sign in</button></form>
+            <form id="passenger-register" class="passenger-auth-form"><b>Create account</b><input name="email" type="email" autocomplete="email" placeholder="Email address" required/><input name="password" type="password" autocomplete="new-password" placeholder="Password (12+ characters)" minlength="12" required/><button class="update-btn" type="submit">Register</button></form>
+          </div>
+          <button id="passenger-logout" class="update-btn hidden" type="button">Sign out</button>
+        </div>
+        <div class="form-layout hidden" id="passenger-complaint-area">
           <form id="complaint-form" class="card complaint-form">
             <div class="form-section-title"><span class="step-number">1</span><div><strong>Journey details</strong><small>Help the team locate you and the issue.</small></div></div>
             <div class="field-grid">
@@ -68,7 +76,7 @@
           </aside>
         </div>
         <div id="result-card" class="card result-card hidden"></div>
-        <div class="card tracking-card">
+        <div class="card tracking-card hidden" id="passenger-tracking-card">
           <div><strong>Track a complaint</strong><small>Enter the complaint ID from your acknowledgment to view its latest status and leave feedback.</small></div>
           <form id="track-form" class="track-form"><input id="track-id" placeholder="e.g. RM-20261109-ABC123" required /><button class="btn btn-primary" type="submit">Track complaint</button></form>
           <div id="track-result" class="track-result hidden"></div>

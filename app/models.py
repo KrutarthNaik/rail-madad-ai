@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -14,6 +14,7 @@ class Complaint(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     complaint_id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    passenger_user_id: Mapped[int | None] = mapped_column(ForeignKey("passenger_users.id"), nullable=True, index=True)
     passenger_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     passenger_contact: Mapped[str | None] = mapped_column(String(40), nullable=True)
     train_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
@@ -64,6 +65,18 @@ class StaffUser(Base):
     username: Mapped[str] = mapped_column(String(120), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(300))
     role: Mapped[str] = mapped_column(String(20), default="staff")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    auth_version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class PassengerUser(Base):
+    __tablename__ = "passenger_users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(300))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     auth_version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

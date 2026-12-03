@@ -4,14 +4,18 @@ This status is based on the repository source and documentation. It describes th
 
 ## Completed
 
-- Passenger complaint submission with text and optional image, video, or audio uploads; SQLite by default, with PostgreSQL configuration support.
-- Rule based category, urgency, and department suggestions; tracking, feedback, and a staff dashboard with role based accounts and audit records.
-- Dashboard analytics and a preliminary rule based passenger assistant.
+- Passenger registration and sign-in, plus railway staff and administrator sign-in, using PBKDF2 password hashes and HS256 JWTs in HttpOnly, SameSite=Strict cookies.
+- Role based access for administrator, staff, and viewer accounts. Passengers can submit and access only complaints linked to their account; staff can review all complaints, while staff and administrator roles can update complaint status. Administrators manage staff accounts.
+- Existing complaint records are preserved during schema migration; records created before passenger ownership was added remain unassigned and are accessible only to authorized staff.
+- Complaint submission with text and optional image, video, or audio uploads; SQLite by default, with PostgreSQL configuration support.
+- Rule based category, urgency, and department suggestions; tracking, feedback, dashboard analytics, and a preliminary rule based passenger assistant.
+- Targeted auth and authorization tests plus existing regression tests pass (`11 passed`).
 
 ## Partial
 
 - Media analysis adapters exist for optional CLIP, Whisper, OCR, and video frame sampling. Their capabilities depend on local packages, system tools, and locally available model weights; they are not guaranteed active.
 - Vercel deployment configuration supports PostgreSQL and private Blob storage when configured. No external service configuration is included in the repository.
+- Passenger accounts do not include email verification or password recovery. Cookie `Secure` is enabled according to the existing `SESSION_COOKIE_SECURE` setting and must be enabled for HTTPS deployments.
 
 ## Pending
 

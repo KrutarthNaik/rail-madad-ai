@@ -18,6 +18,47 @@ function escapeHtml(value = '') {
   return String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 }
 
+function setPassengerView(signedIn, email = '') {
+  $('#passenger-auth-forms').classList.toggle('hidden', signedIn);
+  $('#passenger-logout').classList.toggle('hidden', !signedIn);
+  $('#passenger-complaint-area').classList.toggle('hidden', !signedIn);
+  $('#passenger-tracking-card').classList.toggle('hidden', !signedIn);
+  if (!signedIn) {
+    $('#result-card').classList.add('hidden');
+    $('#result-card').replaceChildren();
+    $('#track-result').classList.add('hidden');
+    $('#track-result').replaceChildren();
+    $('#track-id').value = '';
+  }
+  $('#passenger-auth-message').textContent = signedIn ? `Signed in as ${email}. You can submit and track your complaints.` : 'Sign in or register to submit and track your complaints.';
+}
+
+async function passengerAuth(form, endpoint) {
+  const values = new FormData(form);
+  const identity = await api(endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({email:values.get('email'), password:values.get('password')})});
+  form.reset();
+  staffRole = '';
+  setStaffView(false);
+  setPassengerView(true, identity.email);
+}
+
+$('#passenger-login').addEventListener('submit', async event => {
+  event.preventDefault();
+  try { await passengerAuth(event.currentTarget, '/api/passenger/login'); }
+  catch (error) { $('#passenger-auth-message').textContent = error.message; }
+});
+
+$('#passenger-register').addEventListener('submit', async event => {
+  event.preventDefault();
+  try { await passengerAuth(event.currentTarget, '/api/passenger/register'); }
+  catch (error) { $('#passenger-auth-message').textContent = error.message; }
+});
+
+$('#passenger-logout').addEventListener('click', async () => {
+  await api('/api/auth/logout', {method:'POST'});
+  setPassengerView(false);
+});
+
 function renderResult(item) {
   const el = $('#result-card');
   el.classList.remove('hidden');
@@ -154,6 +195,7 @@ $('#staff-login').addEventListener('submit', async event => {
     const user = await api('/api/staff/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:form.get('username'), password:form.get('password')})});
     event.currentTarget.reset();
     staffRole = user.role;
+    setPassengerView(false);
     setStaffView(true, user.username);
     if (staffRole === 'admin') await loadStaffUsers();
     await refreshDashboard();
@@ -161,9 +203,10 @@ $('#staff-login').addEventListener('submit', async event => {
 });
 
 $('#staff-logout').addEventListener('click', async () => {
-  await api('/api/staff/logout', {method:'POST'});
+  await api('/api/auth/logout', {method:'POST'});
   staffRole = '';
   setStaffView(false);
+  setPassengerView(false);
 });
 
 function renderStaffUsers(users) {
@@ -214,18 +257,28 @@ $('#chat-form').addEventListener('submit', async (event) => {
   try {
     const config = await api('/api/config');
     $('#max-upload').textContent = config.max_upload_mb;
+    if (!config.auth_configured) {
+      $('#passenger-auth-message').textContent = 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.';
+      document.querySelectorAll('#passenger-auth-forms button').forEach(button => { button.disabled = true; });
+    }
     if (!config.staff_auth_configured) {
       $('#staff-auth-message').textContent = 'Staff access is not configured. Set STAFF_USERNAME, STAFF_PASSWORD, and SESSION_SECRET in .env, then restart the server.';
       $('#staff-login button[type="submit"]').disabled = true;
     }
   } catch (e) { console.error(e); }
   try {
-    const user = await api('/api/staff/session');
-    staffRole = user.role;
-    setStaffView(true, user.username);
-    if (staffRole === 'admin') await loadStaffUsers();
-    await refreshDashboard();
-  } catch (e) { setStaffView(false); }
+    const user = await api('/api/auth/session');
+    if (user.type === 'staff') {
+      staffRole = user.role;
+      setStaffView(true, user.username);
+      setPassengerView(false);
+      if (staffRole === 'admin') await loadStaffUsers();
+      await refreshDashboard();
+    } else {
+      setStaffView(false);
+      setPassengerView(true, user.email);
+    }
+  } catch (e) { setStaffView(false); setPassengerView(false); }
 })();
 
 
