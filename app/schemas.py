@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -18,8 +18,12 @@ class ComplaintOut(BaseModel):
     attachments: list[ComplaintAttachmentOut] = Field(default_factory=list)
     passenger_name: str | None
     train_number: str | None
+    train_name: str | None
     coach_number: str | None
     seat_number: str | None
+    journey_date: date | None
+    journey_from: str | None
+    journey_to: str | None
     description: str | None
     media_type: str
     media_filename: str | None
@@ -64,6 +68,25 @@ class StatusUpdate(BaseModel):
 
 class FeedbackIn(BaseModel):
     feedback: str = Field(min_length=2, max_length=2000)
+
+
+class JourneyLookupRequest(BaseModel):
+    pnr: str = Field(min_length=1, max_length=32)
+
+
+class JourneyLookupOut(BaseModel):
+    pnr_masked: str
+    available: bool
+    provider: str
+    is_mock: bool
+    message: str
+    train_number: str | None = None
+    train_name: str | None = None
+    journey_date: date | None = None
+    coach_number: str | None = None
+    seat_number: str | None = None
+    journey_from: str | None = None
+    journey_to: str | None = None
 
 
 class ChatRequest(BaseModel):

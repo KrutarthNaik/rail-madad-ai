@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from datetime import date, datetime, timezone
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -21,6 +21,7 @@ class Complaint(Base):
     train_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     coach_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
     seat_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    journey_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     journey_from: Mapped[str | None] = mapped_column(String(120), nullable=True)
     journey_to: Mapped[str | None] = mapped_column(String(120), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)

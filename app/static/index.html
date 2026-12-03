@@ -53,6 +53,7 @@
         <div class="form-layout hidden" id="passenger-complaint-area">
           <form id="complaint-form" class="card complaint-form">
             <div class="form-section-title"><span class="step-number">1</span><div><strong>Journey details</strong><small>Help the team locate you and the issue.</small></div></div>
+            <div class="pnr-lookup"><label>Optional 10-digit PNR (masked)<input id="pnr-value" name="pnr" type="password" inputmode="numeric" autocomplete="off" maxlength="10" placeholder="Enter PNR" /></label><button class="update-btn" id="pnr-lookup" type="button">Check journey details</button><small id="journey-lookup-message" role="status">Verification may be unavailable; you can always enter journey details manually.</small></div>
             <div class="field-grid">
               <label>Passenger name<input name="passenger_name" placeholder="Your name" /></label>
               <label>Contact number<input name="passenger_contact" placeholder="Mobile number (optional)" /></label>
@@ -60,6 +61,7 @@
               <label>Train name <input name="train_name" placeholder="Train name (optional)" /></label>
               <label>Coach number <input name="coach_number" placeholder="e.g. B2" /></label>
               <label>Seat / berth number <input name="seat_number" placeholder="e.g. 35" /></label>
+              <label>Journey date <input name="journey_date" type="date" /></label>
               <label>Journey from <input name="journey_from" placeholder="Boarding station" /></label>
               <label>Journey to <input name="journey_to" placeholder="Destination station" /></label>
             </div>

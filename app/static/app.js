@@ -148,6 +148,7 @@ $('#complaint-form').addEventListener('submit', async (event) => {
     const formData = new FormData(form);
     formData.delete('files');
     formData.delete('file');
+    formData.delete('pnr');
     selectedAttachments.forEach(file => formData.append('files', file, file.name));
     const result = await api('/api/complaints', { method: 'POST', body: formData });
     renderResult(result);
@@ -161,6 +162,36 @@ $('#complaint-form').addEventListener('submit', async (event) => {
     submissionInProgress = false;
     button.disabled = false;
     button.innerHTML = 'Submit complaint <span>→</span>';
+  }
+});
+
+$('#pnr-lookup').addEventListener('click', async () => {
+  const input = $('#pnr-value');
+  const message = $('#journey-lookup-message');
+  const button = $('#pnr-lookup');
+  const pnr = input.value;
+  if (!/^\d{10}$/.test(pnr)) {
+    message.textContent = 'Enter exactly 10 digits, or leave the PNR blank and enter journey details manually.';
+    return;
+  }
+  button.disabled = true;
+  message.textContent = 'Checking journey information…';
+  try {
+    const result = await api('/api/journey/lookup', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({pnr})});
+    const masked = result.pnr_masked ? ` PNR ${result.pnr_masked}.` : '';
+    message.textContent = result.message + masked;
+    message.classList.toggle('mock-journey-warning', result.is_mock);
+    if (result.available) {
+      for (const field of ['train_number','train_name','journey_date','coach_number','seat_number','journey_from','journey_to']) {
+        const control = $('#complaint-form').elements[field];
+        if (control && result[field] && !control.value.trim()) control.value = result[field];
+      }
+    }
+  } catch (error) {
+    message.textContent = `${error.message} Enter journey details manually.`;
+  } finally {
+    input.value = '';
+    button.disabled = false;
   }
 });
 

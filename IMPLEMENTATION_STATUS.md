@@ -10,18 +10,21 @@ This status is based on the repository source and documentation. It describes th
 - Complaint submission supports text and up to five image, audio, or video attachments, with description-or-file validation, size limits, image decoding and media signature checks, attachment previews/removal, and duplicate-click protection.
 - Uploaded files are stored outside the public static directory or in private Vercel Blob storage. Only authorized complaint responses expose attachment metadata; no public media-serving route exists.
 - Complaint submission with SQLite by default and PostgreSQL configuration support.
+- Journey lookup validates 10-digit PNR format through a replaceable provider interface. Manual entry always remains available; the opt-in mock returns clearly labelled fictional data. PNR values are not stored with complaints.
 - Rule based category, urgency, and department suggestions; tracking, feedback, dashboard analytics, and a preliminary rule based passenger assistant.
-- Targeted auth, authorization, complaint validation, and upload tests plus existing regression tests pass (`19 passed`).
+- Targeted auth, authorization, complaint validation, upload, and journey identification tests plus existing regression tests pass (`33 passed`).
 
 ## Partial
 
 - Media analysis adapters exist for optional CLIP, Whisper, OCR, and video frame sampling. Their capabilities depend on local packages, system tools, and locally available model weights; they are not guaranteed active.
 - Vercel deployment configuration supports PostgreSQL and private Blob storage when configured. No external service configuration is included in the repository.
 - Passenger accounts do not include email verification or password recovery. Cookie `Secure` is enabled according to the existing `SESSION_COOKIE_SECURE` setting and must be enabled for HTTPS deployments.
+- A real journey-information provider is not implemented; lookup defaults to disabled. An authorized provider and official documentation are required before enabling a real integration.
 
 ## Pending
 
 - Approved integration with official railway complaint systems and validation of routing, escalation, privacy, and operational policies.
+- An authorized real journey-information provider and its official documentation/credentials.
 - A trained and evaluated classifier based on an authorized, reviewed railway complaint dataset.
 
 ## Blocked

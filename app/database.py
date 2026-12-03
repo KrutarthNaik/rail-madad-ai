@@ -46,3 +46,11 @@ def migrate_auth_schema() -> None:
                 "CREATE INDEX ix_complaints_passenger_user_id "
                 "ON complaints (passenger_user_id)"
             ))
+
+
+def migrate_journey_schema() -> None:
+    """Add optional journey date to existing complaint records without rebuilding them."""
+    columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
+    if "journey_date" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE complaints ADD COLUMN journey_date DATE"))

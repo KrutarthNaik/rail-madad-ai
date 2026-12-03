@@ -27,6 +27,7 @@ class Settings:
     enable_hsts: bool = os.getenv("ENABLE_HSTS", "true" if os.getenv("VERCEL") == "1" else "false").lower() == "true"
     vercel_deployment: bool = os.getenv("VERCEL", "").lower() == "1"
     blob_store_id: str = os.getenv("BLOB_STORE_ID", "")
+    journey_provider: str = os.getenv("JOURNEY_PROVIDER", "disabled").strip().lower()
 
 
 @lru_cache

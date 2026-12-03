@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 import json
@@ -13,15 +13,16 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_auth_schema
+from app.database import Base, engine, get_db, migrate_auth_schema, migrate_journey_schema
 from app.models import AuditLog, Complaint, ComplaintAttachment, PassengerUser, StaffUser
-from app.schemas import AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.schemas import AuditLogOut, ChatRequest, ComplaintOut, ComplaintTrackingOut, FeedbackIn, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_media
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
 from app.services.routing import route_complaint
 from app.services.uploads import ALLOWED_EXTENSIONS, MAX_ATTACHMENTS, validate_upload
+from app.services.journey import get_journey_provider, is_valid_pnr, mask_pnr
 
 settings = get_settings()
 
@@ -30,6 +31,7 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     migrate_auth_schema()
+    migrate_journey_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -220,6 +222,55 @@ def update_staff_user(username: str, payload: StaffUserUpdate, request: Request,
     return user
 
 
+@app.post("/api/journey/lookup", response_model=JourneyLookupOut)
+def lookup_journey(payload: JourneyLookupRequest, request: Request, db: Session = Depends(get_db)):
+    require_passenger(request, db)
+    if not is_valid_pnr(payload.pnr):
+        raise HTTPException(422, "PNR must contain exactly 10 digits.")
+    masked = mask_pnr(payload.pnr)
+    provider = get_journey_provider(settings.journey_provider)
+    if provider is None:
+        return JourneyLookupOut(
+            pnr_masked=masked,
+            available=False,
+            provider="disabled",
+            is_mock=False,
+            message="Journey verification is unavailable. Enter journey details manually.",
+        )
+    try:
+        details = provider.lookup(payload.pnr)
+    except Exception:
+        return JourneyLookupOut(
+            pnr_masked=masked,
+            available=False,
+            provider=provider.provider_id,
+            is_mock=provider.is_mock,
+            message="Journey verification failed. Enter journey details manually.",
+        )
+    if details is None:
+        return JourneyLookupOut(
+            pnr_masked=masked,
+            available=False,
+            provider=provider.provider_id,
+            is_mock=provider.is_mock,
+            message="No journey details were available. Enter them manually.",
+        )
+    return JourneyLookupOut(
+        pnr_masked=masked,
+        available=True,
+        provider=provider.provider_id,
+        is_mock=provider.is_mock,
+        message="DEMO DATA — not railway records. Review and replace any values before submitting." if provider.is_mock else "Journey details retrieved.",
+        train_number=details.train_number,
+        train_name=details.train_name,
+        journey_date=details.journey_date,
+        coach_number=details.coach_number,
+        seat_number=details.seat_number,
+        journey_from=details.journey_from,
+        journey_to=details.journey_to,
+    )
+
+
 @app.post("/api/complaints", response_model=ComplaintOut)
 async def create_complaint(
     request: Request,
@@ -229,6 +280,7 @@ async def create_complaint(
     train_name: str | None = Form(default=None),
     coach_number: str | None = Form(default=None),
     seat_number: str | None = Form(default=None),
+    journey_date: str | None = Form(default=None),
     journey_from: str | None = Form(default=None),
     journey_to: str | None = Form(default=None),
     description: str | None = Form(default=None),
@@ -246,6 +298,12 @@ async def create_complaint(
     clean_description = (description or "").strip()
     if not clean_description and not uploads:
         raise HTTPException(422, "Enter a complaint description or attach at least one file.")
+    try:
+        parsed_journey_date = date.fromisoformat(journey_date.strip()) if journey_date and journey_date.strip() else None
+    except ValueError as exc:
+        raise HTTPException(422, "Journey date must use YYYY-MM-DD.") from exc
+    if journey_date and parsed_journey_date and parsed_journey_date.isoformat() != journey_date.strip():
+        raise HTTPException(422, "Journey date must use YYYY-MM-DD.")
 
     max_total_bytes = settings.max_upload_mb * 1024 * 1024
     total_bytes = 0
@@ -332,6 +390,7 @@ async def create_complaint(
         train_name=train_name,
         coach_number=coach_number,
         seat_number=seat_number,
+        journey_date=parsed_journey_date,
         journey_from=journey_from,
         journey_to=journey_to,
         description=clean_description or None,
