@@ -154,4 +154,3 @@ def test_auth_schema_migration_preserves_existing_complaints(monkeypatch):
         row = connection.exec_driver_sql("SELECT complaint_id, passenger_user_id FROM complaints").one()
     assert row == ("RM-LEGACY-001", None)
     engine.dispose()
-
