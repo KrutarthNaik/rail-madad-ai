@@ -56,6 +56,16 @@ Open `http://127.0.0.1:8000` for the application and `http://127.0.0.1:8000/docs
 
 The database `rail_madad.db` and uploaded files in `uploads/` are created automatically on first run.
 
+### Back up local SQLite data
+
+From the project folder, run:
+
+```powershell
+.venv\Scripts\python scripts\backup_local_data.py
+```
+
+The command creates a timestamped ZIP in `backups/` containing a consistent SQLite snapshot, the current `uploads/` files, and a manifest. Keep the database and uploads in the same backup so complaint records and their evidence remain together. **The ZIP is not encrypted** and can contain sensitive complaint information; protect access to it and encrypt it before storing or transferring it off-device. This helper supports local SQLite only. For PostgreSQL, use the database provider's managed backup/export facility and back up private Blob evidence through its provider controls. Test a restore procedure on a separate copy before relying on backups for recovery.
+
 ### Host the prototype with Docker Compose
 
 The container image runs as a non-root user. Compose keeps the SQLite database and uploaded evidence in persistent Docker volumes, uses one worker, restricts the service port to the host loopback interface, and requires production security settings.
