@@ -1,16 +1,16 @@
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 import json
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import or_, text
 
 from app.config import get_settings
 from app.database import Base, engine, get_db, migrate_assignment_schema, migrate_auth_schema, migrate_journey_schema
@@ -483,25 +483,66 @@ async def create_complaint(
     return complaint
 
 
-@app.get("/api/complaints", response_model=list[ComplaintOut])
-def list_complaints(request: Request, status: str | None = None, severity: str | None = None, category: str | None = None, unassigned: bool = False, limit: int = 100, db: Session = Depends(get_db)):
+@app.get("/api/complaints")
+def list_complaints(
+    request: Request,
+    status: str | None = None,
+    severity: str | None = None,
+    category: str | None = None,
+    department: str | None = None,
+    q: str | None = Query(default=None, max_length=120),
+    from_date: date | None = None,
+    to_date: date | None = None,
+    unassigned: bool = False,
+    paginated: bool = False,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
     identity_type, identity = current_identity(request, db)
     query = db.query(Complaint)
     if identity_type == "passenger":
         query = query.filter(Complaint.passenger_user_id == identity.id)
     elif identity.role not in {"admin", "staff", "viewer"}:
         raise HTTPException(status_code=403, detail="Your staff role does not allow this action")
+    elif identity.role == "staff":
+        query = query.filter(Complaint.assigned_to == identity.username)
     if status:
         query = query.filter(Complaint.status == status)
     if severity:
         query = query.filter(Complaint.severity == severity)
     if category:
         query = query.filter(Complaint.category == category)
+    if department:
+        query = query.filter(Complaint.department == department)
+    if from_date:
+        query = query.filter(Complaint.created_at >= datetime.combine(from_date, datetime.min.time()))
+    if to_date:
+        query = query.filter(Complaint.created_at < datetime.combine(to_date + timedelta(days=1), datetime.min.time()))
+    if q and q.strip():
+        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        query = query.filter(or_(
+            Complaint.complaint_id.ilike(pattern, escape="\\"),
+            Complaint.description.ilike(pattern, escape="\\"),
+            Complaint.category.ilike(pattern, escape="\\"),
+            Complaint.subcategory.ilike(pattern, escape="\\"),
+            Complaint.train_number.ilike(pattern, escape="\\"),
+            Complaint.train_name.ilike(pattern, escape="\\"),
+            Complaint.coach_number.ilike(pattern, escape="\\"),
+        ))
     if unassigned:
-        if identity_type != "staff":
-            raise HTTPException(403, detail="Only authorized staff can view the unassigned queue")
+        if identity_type != "staff" or identity.role != "admin":
+            raise HTTPException(403, detail="Only administrators can view the unassigned queue")
         query = query.filter(Complaint.assigned_to.is_(None))
-    return query.order_by(Complaint.priority_score.desc(), Complaint.created_at.desc()).limit(min(max(limit, 1), 500)).all()
+    query = query.order_by(Complaint.priority_score.desc(), Complaint.created_at.desc())
+    if paginated:
+        total = query.order_by(None).count()
+        items = query.offset((page - 1) * page_size).limit(page_size).all()
+        return {"items": [ComplaintOut.model_validate(item) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
+    items = query.offset((page - 1) * limit).limit(limit).all()
+    return [ComplaintOut.model_validate(item) for item in items]
 
 
 @app.get("/api/complaints/{complaint_id}", response_model=ComplaintTrackingOut)
@@ -515,6 +556,8 @@ def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get
             raise HTTPException(404, "Complaint not found")
     elif identity.role not in {"admin", "staff", "viewer"}:
         raise HTTPException(status_code=403, detail="Your staff role does not allow this action")
+    elif identity.role == "staff" and complaint.assigned_to != identity.username:
+        raise HTTPException(404, "Complaint not found")
     history = db.query(ComplaintStatusHistory).filter(
         ComplaintStatusHistory.complaint_pk == complaint.id,
     ).order_by(ComplaintStatusHistory.created_at.asc(), ComplaintStatusHistory.id.asc()).all()
@@ -540,6 +583,8 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
     complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
     if not complaint:
         raise HTTPException(404, "Complaint not found")
+    if actor.role == "staff" and complaint.assigned_to != actor.username:
+        raise HTTPException(403, "Staff can update only complaints assigned to their account")
     previous_status = complaint.status
     if payload.status == "Assigned" and payload.status != previous_status and complaint.assigned_to is None:
         raise HTTPException(409, "Assign an eligible staff member before marking this complaint as Assigned.")
@@ -602,9 +647,11 @@ def update_assignment(complaint_id: str, payload: AssignmentUpdate, request: Req
 
 @app.get("/api/complaints/{complaint_id}/assignment-history")
 def assignment_history(complaint_id: str, request: Request, db: Session = Depends(get_db)):
-    require_roles(request, db, "admin", "staff", "viewer")
+    actor = require_roles(request, db, "admin", "staff", "viewer")
     complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
     if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if actor.role == "staff" and complaint.assigned_to != actor.username:
         raise HTTPException(404, "Complaint not found")
     return db.query(ComplaintAssignmentHistory).filter(ComplaintAssignmentHistory.complaint_pk == complaint.id).order_by(ComplaintAssignmentHistory.created_at.asc()).all()
 
@@ -654,8 +701,8 @@ def submit_feedback(complaint_id: str, payload: FeedbackIn, request: Request, db
 
 @app.get("/api/analytics")
 def analytics(request: Request, db: Session = Depends(get_db)):
-    require_roles(request, db, "admin", "staff", "viewer")
-    return dashboard_metrics(db)
+    actor = require_roles(request, db, "admin", "staff", "viewer")
+    return dashboard_metrics(db, staff_username=actor.username if actor.role == "staff" else None)
 
 
 @app.get("/api/audit", response_model=list[AuditLogOut])

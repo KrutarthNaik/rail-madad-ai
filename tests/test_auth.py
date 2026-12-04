@@ -93,7 +93,7 @@ def test_passenger_complaint_access_is_limited_to_owner(client):
 def test_staff_roles_gate_complaint_management(client, role, expected_status):
     http, TestingSession = client
     db = TestingSession()
-    db.add(StaffUser(username=f"{role}_user", password_hash=hash_password("staff-password-123"), role=role))
+    db.add(StaffUser(username=f"{role}_user", password_hash=hash_password("staff-password-123"), role=role, department="Water / Sanitation" if role == "staff" else None))
     db.commit()
     db.close()
 

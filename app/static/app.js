@@ -4,6 +4,9 @@ let staffUsers = [];
 let departmentNames = [];
 let passengerSignedIn = false;
 let notificationTimer = null;
+let dashboardPage = 1;
+let dashboardPages = 1;
+let searchDebounce = null;
 let selectedAttachments = [];
 let attachmentPreviewUrls = [];
 let maxAttachmentBytes = 25 * 1024 * 1024;
@@ -210,8 +213,8 @@ function renderBars(container, items, className = 'bar-fill') {
   container.innerHTML = items.map(item => `<div class="bar-row"><span>${escapeHtml(item.label)}</span><div class="bar-track"><div class="${className}" style="width:${(item.count/max)*100}%"></div></div><b class="bar-count">${item.count}</b></div>`).join('');
 }
 
-function renderSeverity(items) {
-  const container = $('#severity-chart');
+function renderSeverity(items, target = $('#severity-chart')) {
+  const container = target;
   if (!items.length) { container.className = 'severity-list empty-state'; container.textContent = 'No complaints yet.'; return; }
   container.className = 'severity-list';
   const order = ['Critical','High','Medium','Low'];
@@ -264,24 +267,42 @@ function renderAudit(items) {
 }
 
 async function refreshDashboard() {
+  $('#dashboard-message').textContent = 'Loading dashboard data…';
+  $('#dashboard-message').className = 'dashboard-message';
   try {
     const [metrics, complaints, audit] = await Promise.all([
       api('/api/analytics'),
-      api(`/api/complaints?limit=100&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&unassigned=${$('#filter-unassigned').value}`),
+      api(`/api/complaints?paginated=true&page=${dashboardPage}&page_size=20&q=${encodeURIComponent($('#filter-search').value)}&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&category=${encodeURIComponent($('#filter-category').value)}&department=${encodeURIComponent($('#filter-department').value)}&unassigned=${$('#filter-unassigned').value}`),
       api('/api/audit?limit=20')
     ]);
     $('#metric-total').textContent = metrics.total_complaints;
-    $('#metric-open').textContent = metrics.open_complaints;
+    $('#metric-pending').textContent = metrics.pending_complaints;
+    $('#metric-assigned').textContent = metrics.assigned_complaints;
+    $('#metric-progress').textContent = metrics.in_progress_complaints;
     $('#metric-resolved').textContent = metrics.resolved_complaints;
+    $('#metric-critical').textContent = metrics.critical_complaints;
+    $('#metric-overdue').textContent = metrics.overdue_complaints;
+    $('#metric-resolution-time').textContent = metrics.average_resolution_hours == null ? '—' : `${metrics.average_resolution_hours} h`;
     $('#metric-rate').textContent = `${metrics.resolution_rate_percent}%`;
     renderBars($('#category-chart'), metrics.category_breakdown);
     renderSeverity(metrics.severity_breakdown);
-    renderComplaints(complaints);
+    renderBars($('#department-chart'), metrics.department_breakdown);
+    renderBars($('#workload-chart'), metrics.staff_workload.map(item => ({label:`${item.username}${item.department ? ` · ${item.department}` : ''}${item.enabled ? '' : ' (disabled)'}`, count:item.active_complaints})));
+    renderSeverity(metrics.feedback_sentiment || [], $('#feedback-chart'));
+    $('#satisfaction-caption').textContent = metrics.satisfaction_percent == null ? 'No classified feedback yet' : `${metrics.satisfaction_percent}% positive sentiment across ${metrics.feedback_count} feedback responses`;
+    renderComplaints(complaints.items);
+    dashboardPages = complaints.pages;
+    $('#page-label').textContent = `Page ${complaints.page} of ${dashboardPages} · ${complaints.total} complaints`;
+    $('#page-prev').disabled = complaints.page <= 1;
+    $('#page-next').disabled = complaints.page >= dashboardPages;
     renderAudit(audit);
     const recurring = $('#recurring-list');
     recurring.innerHTML = metrics.recurring_patterns.length ? metrics.recurring_patterns.map(item => `<div class="recurring-item"><span><b>${escapeHtml(item.category)}</b> · Train ${escapeHtml(item.train_number)} / Coach ${escapeHtml(item.coach_number)}</span><strong>${item.complaint_count} reports</strong></div>`).join('') : 'No recurring patterns detected yet.';
+    $('#dashboard-message').textContent = complaints.total ? '' : 'No complaints match the current filters.';
+    $('#dashboard-message').className = 'dashboard-message';
   } catch (error) {
-    console.error(error);
+    $('#dashboard-message').textContent = `Dashboard data could not be loaded: ${error.message}`;
+    $('#dashboard-message').className = 'dashboard-message error';
   }
 }
 
@@ -313,9 +334,13 @@ function startNotificationPolling() {
 }
 
 $('#refresh-btn').addEventListener('click', refreshDashboard);
-$('#filter-status').addEventListener('change', refreshDashboard);
-$('#filter-severity').addEventListener('change', refreshDashboard);
-$('#filter-unassigned').addEventListener('change', refreshDashboard);
+['#filter-status','#filter-severity','#filter-category','#filter-department','#filter-unassigned'].forEach(selector => $(selector).addEventListener('change', () => { dashboardPage = 1; refreshDashboard(); }));
+$('#filter-search').addEventListener('input', () => {
+  clearTimeout(searchDebounce);
+  searchDebounce = setTimeout(() => { dashboardPage = 1; refreshDashboard(); }, 300);
+});
+$('#page-prev').addEventListener('click', () => { if (dashboardPage > 1) { dashboardPage -= 1; refreshDashboard(); } });
+$('#page-next').addEventListener('click', () => { if (dashboardPage < dashboardPages) { dashboardPage += 1; refreshDashboard(); } });
 
 function setStaffView(signedIn, username = '') {
   document.querySelectorAll('.dashboard-grid, .table-card, .recurring-card').forEach(el => el.classList.toggle('hidden', !signedIn));
@@ -325,6 +350,7 @@ function setStaffView(signedIn, username = '') {
   $('#staff-auth-message').textContent = signedIn ? `Signed in as ${username} · ${staffRole}.` : 'Sign in to view complaints and analytics.';
   $('#staff-user-admin').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
   $('#staff-notification-panel').classList.toggle('hidden', !signedIn);
+  $('#filter-unassigned').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
 }
 
 $('#staff-login').addEventListener('submit', async event => {
@@ -402,6 +428,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
     const config = await api('/api/config');
     departmentNames = config.departments || [];
     $('#new-staff-department').innerHTML = '<option value="">No department</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
+    $('#filter-department').innerHTML = '<option value="">All departments</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
     $('#max-upload').textContent = config.max_upload_mb;
     maxAttachmentBytes = config.max_upload_mb * 1024 * 1024;
     if (!config.auth_configured) {
