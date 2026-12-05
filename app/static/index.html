@@ -102,7 +102,7 @@
         <div class="section-heading"><div><span class="eyebrow">03 / RAILWAY STAFF CONSOLE</span><h2>Complaint overview.</h2><p>Review AI suggestions, prioritise work and update resolution status.</p></div><span class="section-index">03</span></div>
         <form id="staff-login" class="card staff-login">
           <strong>Staff sign in</strong><span id="staff-auth-message" class="micro-copy">Sign in to view complaints and analytics.</span>
-          <div class="staff-login-fields"><input name="username" autocomplete="username" placeholder="Staff username" required/><input name="password" type="password" autocomplete="current-password" placeholder="Password" required/><button class="btn btn-primary" type="submit">Sign in</button><button class="update-btn hidden" id="staff-logout" type="button">Sign out</button></div>
+          <div class="staff-login-fields"><input name="username" autocomplete="username" maxlength="120" placeholder="Staff username or configured email" required/><input name="password" type="password" autocomplete="current-password" placeholder="Password" required/><button class="btn btn-primary" type="submit" disabled>Sign in</button><button class="update-btn hidden" id="staff-logout" type="button">Sign out</button></div>
         </form>
         <div id="staff-notification-panel" class="card notification-panel hidden" aria-live="polite"></div>
         <section id="staff-user-admin" class="card user-admin hidden">

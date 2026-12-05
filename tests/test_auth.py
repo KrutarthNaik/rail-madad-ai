@@ -117,6 +117,29 @@ def test_staff_roles_gate_complaint_management(client, role, expected_status):
     assert passenger_client.get("/api/analytics").status_code == 403
 
 
+def test_staff_login_accepts_configured_username_forms_and_handles_failures(client):
+    http, TestingSession = client
+    db = TestingSession()
+    for username in ("station_staff", "staff@example.in"):
+        db.add(StaffUser(username=username, password_hash=hash_password("staff-password-123"), role="staff"))
+    db.commit()
+    db.close()
+
+    invalid_password = http.post("/api/staff/login", json={"username": "station_staff", "password": "wrong-password"})
+    missing_user = http.post("/api/staff/login", json={"username": "missing_staff", "password": "staff-password-123"})
+    assert invalid_password.status_code == missing_user.status_code == 401
+    assert invalid_password.json()["detail"] == missing_user.json()["detail"] == "Invalid username or password"
+
+    login = http.post("/api/staff/login", json={"username": "staff@example.in", "password": "staff-password-123"})
+    assert login.status_code == 200
+    assert http.get("/api/auth/session").json() == {
+        "type": "staff", "username": "staff@example.in", "role": "staff",
+    }
+    assert http.post("/api/staff/users", json={"username": "not-allowed", "password": "another-password-123", "role": "admin"}).status_code == 403
+    assert http.post("/api/auth/logout").status_code == 200
+    assert http.get("/api/auth/session").status_code == 401
+
+
 def test_admin_can_manage_staff_but_self_registration_cannot_escalate(client):
     http, TestingSession = client
     db = TestingSession()

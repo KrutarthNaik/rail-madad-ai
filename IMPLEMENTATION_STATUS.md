@@ -4,7 +4,7 @@ This status is based on the repository source and documentation. It describes th
 
 ## Completed
 
-- Passenger registration and sign-in, plus railway staff and administrator sign-in, using PBKDF2 password hashes and HS256 JWTs in HttpOnly, SameSite=Strict cookies.
+- Passenger registration and sign-in, plus railway staff and administrator sign-in by configured staff username (including email-shaped usernames), using PBKDF2 password hashes and HS256 JWTs in HttpOnly, SameSite=Strict cookies. Staff sign-in enables after backend readiness and non-empty credentials; roles restore from the session cookie on refresh and control the existing staff console.
 - Role based access for administrator, staff, and viewer accounts. Passengers can submit and access only complaints linked to their account; staff can view and update complaints assigned to them, administrators manage all cases and assignments, and viewers have read-only dashboard access. Administrators manage staff accounts.
 - Existing complaint records are preserved during schema migration; records created before passenger ownership was added remain unassigned and are accessible only to authorized staff.
 - Complaint submission supports text and up to five image, audio, or video attachments, with description-or-file validation, size limits, image decoding and media signature checks, attachment previews/removal, and duplicate-click protection.
@@ -20,7 +20,7 @@ This status is based on the repository source and documentation. It describes th
 - Email and SMS provider protocols are available for future configuration. No external delivery provider or credentials are configured, and no email/SMS is sent.
 - Staff and administrator dashboards calculate total, pending, assigned, in-progress, resolved, critical and overdue counts; department and category distribution; average resolution time; staff active workload; and feedback sentiment-derived satisfaction from database records. Complaint search, status/category/department/severity filters, and pagination are supported.
 - Text, image, audio, and video evidence are combined through the existing keyword classifier and optional local CLIP, Faster-Whisper, Tesseract OCR, and OpenCV adapters. CLIP/Whisper load lazily from local files only; configurable text and sampled-frame limits bound processing. Passengers can preview category, severity, summary, evidence sources, extracted text, and heuristic confidence before submission. Low-signal and critical predictions are flagged for staff review. Confidence is explicitly identified as a triage heuristic, not measured accuracy.
-- Targeted auth, authorization, complaint validation, upload, journey identification, routing/assignment, status transition, tracking, notification, dashboard analytics, and mocked AI-pipeline tests pass (`58 passed`; one existing Starlette/httpx deprecation warning).
+- Targeted auth, authorization, complaint validation, upload, journey identification, routing/assignment, status transition, tracking, notification, dashboard analytics, and mocked AI-pipeline tests pass (`59 passed`; one existing Starlette/httpx deprecation warning). Live local administrator and staff login/session checks also passed; browser automation was unavailable.
 
 ## Partial
 

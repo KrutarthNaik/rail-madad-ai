@@ -12,6 +12,8 @@ let attachmentPreviewUrls = [];
 let maxAttachmentBytes = 25 * 1024 * 1024;
 let submissionInProgress = false;
 let analysisInProgress = false;
+let staffAuthConfigured = false;
+let staffLoginInProgress = false;
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js').catch(() => {}));
 const api = async (url, options = {}) => {
   const response = await fetch(url, options);
@@ -398,20 +400,40 @@ function setStaffView(signedIn, username = '') {
   $('#filter-unassigned').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
 }
 
+function updateStaffLoginButton() {
+  const form = $('#staff-login');
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = staffLoginInProgress || !staffAuthConfigured || !form.elements.username.value.trim() || !form.elements.password.value;
+}
+
+$('#staff-login').querySelectorAll('input').forEach(input => input.addEventListener('input', updateStaffLoginButton));
+
 $('#staff-login').addEventListener('submit', async event => {
   event.preventDefault();
+  if (staffLoginInProgress || !event.currentTarget.reportValidity()) return;
   const form = new FormData(event.currentTarget);
   const message = $('#staff-auth-message');
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  staffLoginInProgress = true;
+  button.textContent = 'Signing in…';
+  updateStaffLoginButton();
   try {
     const user = await api('/api/staff/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:form.get('username'), password:form.get('password')})});
     event.currentTarget.reset();
     staffRole = user.role;
     setPassengerView(false);
     setStaffView(true, user.username);
+    window.location.hash = 'staff';
     startNotificationPolling();
     if (staffRole === 'admin') await loadStaffUsers();
     await refreshDashboard();
-  } catch (error) { message.textContent = error.message; }
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    staffLoginInProgress = false;
+    button.textContent = 'Sign in';
+    updateStaffLoginButton();
+  }
 });
 
 $('#staff-logout').addEventListener('click', async () => {
@@ -480,16 +502,22 @@ $('#chat-form').addEventListener('submit', async (event) => {
       $('#passenger-auth-message').textContent = 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.';
       document.querySelectorAll('#passenger-auth-forms button').forEach(button => { button.disabled = true; });
     }
-    if (!config.staff_auth_configured) {
-      $('#staff-auth-message').textContent = 'Staff access is not configured. Set STAFF_USERNAME, STAFF_PASSWORD, and SESSION_SECRET in .env, then restart the server.';
-      $('#staff-login button[type="submit"]').disabled = true;
+    staffAuthConfigured = Boolean(config.staff_auth_configured);
+    updateStaffLoginButton();
+    if (!staffAuthConfigured) {
+      $('#staff-auth-message').textContent = 'Staff sign-in is unavailable. Configure SESSION_SECRET and ensure an enabled staff account exists, then restart the server.';
     }
-  } catch (e) { console.error(e); }
+  } catch (e) {
+    console.error(e);
+    $('#staff-auth-message').textContent = `Could not check staff sign-in configuration: ${e.message}`;
+    updateStaffLoginButton();
+  }
   try {
     const user = await api('/api/auth/session');
     if (user.type === 'staff') {
       staffRole = user.role;
       setStaffView(true, user.username);
+      window.location.hash = 'staff';
       startNotificationPolling();
       setPassengerView(false);
       if (staffRole === 'admin') await loadStaffUsers();
