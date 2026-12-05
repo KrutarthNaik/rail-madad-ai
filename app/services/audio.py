@@ -1,4 +1,12 @@
 from pathlib import Path
+from functools import lru_cache
+
+
+@lru_cache(maxsize=2)
+def _get_whisper_model(model_size: str):
+    from faster_whisper import WhisperModel
+    # Model files must already be available locally; never download during a request.
+    return WhisperModel(model_size, device="cpu", compute_type="int8", local_files_only=True)
 
 
 def transcribe_audio(path: Path, enabled: bool = False, model_size: str = "small") -> tuple[str, str]:
@@ -6,9 +14,7 @@ def transcribe_audio(path: Path, enabled: bool = False, model_size: str = "small
     if not enabled:
         return "", "disabled"
     try:
-        from faster_whisper import WhisperModel
-        # Model files must be present in the local faster-whisper cache.
-        model = WhisperModel(model_size, device="cpu", compute_type="int8", local_files_only=True)
+        model = _get_whisper_model(model_size)
         segments, info = model.transcribe(str(path), task="translate", vad_filter=True)
         transcript = " ".join(segment.text.strip() for segment in segments).strip()
         language = getattr(info, "language", None)

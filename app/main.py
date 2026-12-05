@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_assignment_schema, migrate_auth_schema, migrate_journey_schema
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_journey_schema
 from app.models import AuditLog, Complaint, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, StaffUser
-from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAnalysisOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
-from app.services.ai_pipeline import analyse_media
+from app.services.ai_pipeline import analyse_evidence
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
 from app.services.routing import ROUTING_CONTACTS, route_complaint
@@ -49,6 +49,7 @@ async def lifespan(app: FastAPI):
     migrate_auth_schema()
     migrate_journey_schema()
     migrate_assignment_schema()
+    migrate_ai_prediction_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -303,6 +304,53 @@ def lookup_journey(payload: JourneyLookupRequest, request: Request, db: Session 
     )
 
 
+@app.post("/api/complaints/analyse", response_model=ComplaintAnalysisOut)
+async def preview_complaint_analysis(
+    request: Request,
+    description: str | None = Form(default=None),
+    file: UploadFile | None = File(default=None),
+    files: list[UploadFile] | None = File(default=None),
+    db: Session = Depends(get_db),
+):
+    require_passenger(request, db)
+    enforce_rate_limit(request, "complaint_analysis", 20)
+    uploads = [item for item in (files or []) if item.filename]
+    if file and file.filename:
+        uploads.append(file)
+    if len(uploads) > MAX_ATTACHMENTS:
+        raise HTTPException(400, f"Choose no more than {MAX_ATTACHMENTS} attachments.")
+    clean_description = (description or "").strip()
+    if not clean_description and not uploads:
+        raise HTTPException(422, "Enter a complaint description or attach at least one file.")
+    max_total_bytes = settings.max_upload_mb * 1024 * 1024
+    total_bytes = 0
+    staged: list[tuple[Path, str]] = []
+    try:
+        for upload in uploads:
+            remaining = max_total_bytes - total_bytes
+            content = await upload.read(remaining + 1)
+            if len(content) > remaining:
+                raise HTTPException(413, f"Combined attachment size exceeds the {settings.max_upload_mb} MB upload limit.")
+            media_type, _ = validate_upload(upload.filename, content, max_total_bytes)
+            temporary = settings.upload_dir / f"{uuid4().hex}{Path(upload.filename).suffix.lower()}"
+            temporary.write_bytes(content)
+            staged.append((temporary, media_type))
+            total_bytes += len(content)
+        result = analyse_evidence(
+            clean_description,
+            staged,
+            max_video_frames=settings.max_video_frames,
+            max_text_chars=settings.max_ai_text_chars,
+            review_threshold=settings.ai_review_threshold,
+        )
+        return result
+    except OSError as exc:
+        raise HTTPException(500, "The evidence could not be prepared for analysis. Please try again.") from exc
+    finally:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)
+
+
 @app.post("/api/complaints", response_model=ComplaintOut)
 async def create_complaint(
     request: Request,
@@ -365,10 +413,13 @@ async def create_complaint(
     try:
         for path, item in zip(saved_paths, validated_uploads):
             path.write_bytes(item["content"])
-        if validated_uploads:
-            result = analyse_media(saved_paths[0], validated_uploads[0]["media_type"], clean_description)
-        else:
-            result = analyse_media(None, "text", clean_description)
+        result = analyse_evidence(
+            clean_description,
+            list(zip(saved_paths, [item["media_type"] for item in validated_uploads])),
+            max_video_frames=settings.max_video_frames,
+            max_text_chars=settings.max_ai_text_chars,
+            review_threshold=settings.ai_review_threshold,
+        )
     except OSError as exc:
         for path in saved_paths:
             path.unlink(missing_ok=True)
@@ -406,7 +457,7 @@ async def create_complaint(
     classification = result["classification"]
     routing = route_complaint(classification.category, classification.department)
     assignee = choose_staff(db, routing["department"])
-    summary = classification.summary
+    summary = result["summary"]
     if train_number:
         summary += f" Train: {train_number}."
     if coach_number:
@@ -432,13 +483,21 @@ async def create_complaint(
         media_path=primary_media_path,
         transcript=result["transcript"],
         ocr_text=result["ocr_text"],
-        extracted_metadata=json.dumps(result["metadata"], ensure_ascii=False, default=str),
+        extracted_metadata=json.dumps({
+            **result["metadata"],
+            "evidence_statuses": result["evidence_statuses"],
+            "vision_labels": result["vision_labels"],
+            "model_scores": result["confidence_info"].get("model_scores", {}),
+        }, ensure_ascii=False, default=str),
         category=classification.category,
         subcategory=classification.subcategory,
         severity=classification.severity,
         priority_score=classification.priority_score,
         department=routing["department"],
         ai_confidence=classification.confidence,
+        ai_evidence_sources=json.dumps(result["evidence_sources"]),
+        ai_confidence_info=json.dumps(result["confidence_info"], ensure_ascii=False),
+        manual_review_required=result["manual_review_required"],
         ai_method=result["ai_method"],
         ai_summary=summary,
         status="Assigned" if assignee else "Submitted",

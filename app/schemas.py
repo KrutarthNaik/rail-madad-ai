@@ -1,5 +1,7 @@
 from datetime import date, datetime
-from pydantic import BaseModel, ConfigDict, Field
+import json
+from typing import Any
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ComplaintAttachmentOut(BaseModel):
@@ -36,6 +38,9 @@ class ComplaintOut(BaseModel):
     priority_score: int
     department: str
     ai_confidence: float
+    ai_evidence_sources: list[str] = Field(default_factory=list)
+    ai_confidence_info: dict[str, Any] = Field(default_factory=dict)
+    manual_review_required: bool
     ai_method: str
     ai_summary: str | None
     passenger_feedback: str | None
@@ -45,6 +50,44 @@ class ComplaintOut(BaseModel):
     human_reviewed: bool
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("ai_evidence_sources", mode="before")
+    @classmethod
+    def parse_evidence_sources(cls, value):
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                return []
+        return value
+
+    @field_validator("ai_confidence_info", mode="before")
+    @classmethod
+    def parse_confidence_info(cls, value):
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                return {}
+        return value
+
+
+class ComplaintAnalysisOut(BaseModel):
+    category: str
+    subcategory: str
+    severity: str
+    priority_score: int
+    department: str
+    summary: str
+    confidence: float
+    confidence_info: dict[str, Any]
+    evidence_sources: list[str]
+    manual_review_required: bool
+    transcript: str
+    ocr_text: str
+    vision_labels: list[str]
+    processing_notes: list[str]
+    ai_method: str
 
 
 class ComplaintStatusHistoryOut(BaseModel):

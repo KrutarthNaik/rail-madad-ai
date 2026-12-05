@@ -19,11 +19,12 @@ This status is based on the repository source and documentation. It describes th
 - Persistent in-app notifications are scoped to the passenger account or staff recipient, support unread/read state, and are refreshed by 15-second polling. Assignment and status changes notify passengers; assignment and escalation events notify staff.
 - Email and SMS provider protocols are available for future configuration. No external delivery provider or credentials are configured, and no email/SMS is sent.
 - Staff and administrator dashboards calculate total, pending, assigned, in-progress, resolved, critical and overdue counts; department and category distribution; average resolution time; staff active workload; and feedback sentiment-derived satisfaction from database records. Complaint search, status/category/department/severity filters, and pagination are supported.
-- Targeted auth, authorization, complaint validation, upload, journey identification, routing/assignment, status transition, tracking, notification, and dashboard analytics tests plus existing regression tests pass (`52 passed`; one existing Starlette/httpx deprecation warning).
+- Text, image, audio, and video evidence are combined through the existing keyword classifier and optional local CLIP, Faster-Whisper, Tesseract OCR, and OpenCV adapters. CLIP/Whisper load lazily from local files only; configurable text and sampled-frame limits bound processing. Passengers can preview category, severity, summary, evidence sources, extracted text, and heuristic confidence before submission. Low-signal and critical predictions are flagged for staff review. Confidence is explicitly identified as a triage heuristic, not measured accuracy.
+- Targeted auth, authorization, complaint validation, upload, journey identification, routing/assignment, status transition, tracking, notification, dashboard analytics, and mocked AI-pipeline tests pass (`58 passed`; one existing Starlette/httpx deprecation warning).
 
 ## Partial
 
-- Media analysis adapters exist for optional CLIP, Whisper, OCR, and video frame sampling. Their capabilities depend on local packages, system tools, and locally available model weights; they are not guaranteed active.
+- Automated pipeline tests use mocked adapter outputs. Real CLIP/Whisper inference and machine-specific OCR/OpenCV installations have not been verified.
 - Vercel deployment configuration supports PostgreSQL and private Blob storage when configured. No external service configuration is included in the repository.
 - Passenger accounts do not include email verification or password recovery. Cookie `Secure` is enabled according to the existing `SESSION_COOKIE_SECURE` setting and must be enabled for HTTPS deployments.
 - A real journey-information provider is not implemented; lookup defaults to disabled. An authorized provider and official documentation are required before enabling a real integration.

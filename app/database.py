@@ -64,3 +64,17 @@ def migrate_assignment_schema() -> None:
             connection.execute(text("ALTER TABLE staff_users ADD COLUMN department VARCHAR(100)"))
         if "available" not in columns:
             connection.execute(text("ALTER TABLE staff_users ADD COLUMN available BOOLEAN NOT NULL DEFAULT TRUE"))
+
+
+def migrate_ai_prediction_schema() -> None:
+    """Add prediction provenance fields without replacing existing complaints."""
+    columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
+    additions = {
+        "ai_evidence_sources": "TEXT NOT NULL DEFAULT '[]'",
+        "ai_confidence_info": "TEXT NOT NULL DEFAULT '{}'",
+        "manual_review_required": "BOOLEAN NOT NULL DEFAULT TRUE",
+    }
+    with engine.begin() as connection:
+        for name, definition in additions.items():
+            if name not in columns:
+                connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {name} {definition}"))

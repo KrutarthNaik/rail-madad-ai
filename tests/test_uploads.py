@@ -51,9 +51,15 @@ def upload_client(tmp_path, monkeypatch):
     async def no_lifespan(_app):
         yield
 
-    def fake_analyse_media(_path, _media_type, _description):
+    def fake_analyse_evidence(_description, _attachments, **_limits):
         classification = Classification("Other", "General complaint", "Medium", 50, "General Helpdesk", 0.35, "General complaint reported.", [])
-        return {"classification": classification, "processing_notes": [], "transcript": "", "ocr_text": "", "metadata": {}, "ai_method": "keyword_baseline"}
+        return {"classification": classification, "category": classification.category, "subcategory": classification.subcategory,
+                "severity": classification.severity, "priority_score": classification.priority_score,
+                "department": classification.department, "confidence": classification.confidence,
+                "confidence_info": {"score": 0.35, "basis": "keyword_rule_heuristic", "model_scores": {}, "explanation": "Mocked test output."},
+                "evidence_sources": [], "manual_review_required": True, "summary": classification.summary,
+                "processing_notes": [], "transcript": "", "ocr_text": "", "metadata": {},
+                "vision_labels": [], "evidence_statuses": [], "ai_method": "keyword_baseline"}
 
     main.app.dependency_overrides[get_db] = override_db
     monkeypatch.setattr(main.app.router, "lifespan_context", no_lifespan)
@@ -62,7 +68,7 @@ def upload_client(tmp_path, monkeypatch):
     monkeypatch.setattr(main.settings, "vercel_deployment", False)
     monkeypatch.setattr(main.settings, "upload_dir", tmp_path / "uploads")
     monkeypatch.setattr(main.settings, "max_upload_mb", 1)
-    monkeypatch.setattr(main, "analyse_media", fake_analyse_media)
+    monkeypatch.setattr(main, "analyse_evidence", fake_analyse_evidence)
     main.settings.upload_dir.mkdir(parents=True)
     with TestClient(main.app) as client:
         response = client.post("/api/passenger/register", json={"email": "upload@example.in", "password": "strong-password-123"})

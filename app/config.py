@@ -18,6 +18,9 @@ class Settings:
     whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "small")
     enable_ocr: bool = os.getenv("ENABLE_OCR", "true").lower() == "true"
     enable_video_analysis: bool = os.getenv("ENABLE_VIDEO_ANALYSIS", "true").lower() == "true"
+    max_video_frames: int = int(os.getenv("MAX_VIDEO_FRAMES", "6"))
+    max_ai_text_chars: int = int(os.getenv("MAX_AI_TEXT_CHARS", "12000"))
+    ai_review_threshold: float = float(os.getenv("AI_REVIEW_THRESHOLD", "0.65"))
     staff_username: str = os.getenv("STAFF_USERNAME", "")
     staff_password: str = os.getenv("STAFF_PASSWORD", "")
     session_secret: str = os.getenv("SESSION_SECRET", "")

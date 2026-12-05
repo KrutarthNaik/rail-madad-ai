@@ -75,6 +75,8 @@ def _normalise(text: str) -> str:
 
 def classify_text(text: str, vision_labels: list[str] | None = None) -> Classification:
     clean = _normalise(text)
+    visual_text = _normalise(" ".join(vision_labels or []))
+    urgency_text = f"{clean} {visual_text}".strip()
     scores: dict[str, int] = {}
     matches: dict[str, list[str]] = {}
     for category, config in CATEGORY_RULES.items():
@@ -85,7 +87,6 @@ def classify_text(text: str, vision_labels: list[str] | None = None) -> Classifi
 
     # Optional visual labels are appended as weak evidence rather than blindly trusted.
     if vision_labels:
-        visual_text = _normalise(" ".join(vision_labels))
         for category, config in CATEGORY_RULES.items():
             found = [kw for kw in config["keywords"] if kw in visual_text]
             if found:
@@ -109,9 +110,9 @@ def classify_text(text: str, vision_labels: list[str] | None = None) -> Classifi
         total = sum(scores.values())
         confidence = min(0.95, 0.55 + (scores[category] / max(total, 1)) * 0.35)
 
-    if any(term in clean for term in CRITICAL_TERMS):
+    if any(term in urgency_text for term in CRITICAL_TERMS):
         severity, priority = "Critical", 100
-    elif any(term in clean for term in HIGH_TERMS):
+    elif any(term in urgency_text for term in HIGH_TERMS):
         severity, priority = "High", 80
     elif category in ("Security", "Medical Assistance"):
         severity, priority = "High", 80
@@ -122,10 +123,10 @@ def classify_text(text: str, vision_labels: list[str] | None = None) -> Classifi
 
     # Critical hazards must be escalated even when the category rules are uncertain.
     if severity == "Critical":
-        if any(term in clean for term in ["fire", "smoke", "sparking wire", "electrocution"]):
+        if any(term in urgency_text for term in ["fire", "smoke", "sparking wire", "electrocution"]):
             category = "Security"
             subcategory = "Fire / smoke or electrical safety emergency"
-        elif any(term in clean for term in ["unconscious", "breathing difficulty", "chest pain", "serious injury", "bleeding heavily"]):
+        elif any(term in urgency_text for term in ["unconscious", "breathing difficulty", "chest pain", "serious injury", "bleeding heavily"]):
             category = "Medical Assistance"
             subcategory = "Medical emergency"
         department = "Railway Emergency Control / Relevant Safety Team"

@@ -75,7 +75,8 @@
             <label class="full-field">Complaint description<textarea name="description" rows="4" placeholder="Describe the issue. You can write in English or provide a short summary of what is said in the recording..."></textarea></label>
             <label class="upload-box" for="media-file"><span class="upload-symbol">↑</span><span><strong>Attach photo, video or audio</strong><small>JPG, PNG, WEBP, MP4, MOV, AVI, MKV, MP3, WAV, M4A, AAC or OGG · Up to 5 files, combined limit <span id="max-upload">25</span> MB</small><small class="file-selected">Choose one or more files. Preview and remove them before submitting.</small></span><input id="media-file" type="file" name="files" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/mp4,audio/ogg,.jpg,.jpeg,.png,.webp,.mp4,.mov,.avi,.mkv,.mp3,.wav,.m4a,.aac,.ogg" /></label>
             <div id="attachment-list" class="attachment-list hidden" aria-live="polite"></div>
-            <div class="form-foot"><span>AI output is a recommendation and may require staff verification.</span><button class="btn btn-primary" type="submit" id="submit-btn">Submit complaint <span>→</span></button></div>
+            <div id="ai-preview" class="ai-preview hidden" aria-live="polite"></div>
+            <div class="form-foot"><span>AI output is a recommendation and may require staff verification.</span><div class="form-actions"><button class="update-btn" type="button" id="analyze-btn">Review AI details</button><button class="btn btn-primary" type="submit" id="submit-btn">Submit complaint <span>→</span></button></div></div>
             <div id="submit-message" class="message hidden" role="status"></div>
           </form>
           <aside class="side-column">

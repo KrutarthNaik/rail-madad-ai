@@ -151,12 +151,12 @@ ENABLE_OCR=true
 ENABLE_VIDEO_ANALYSIS=true
 ```
 
-- **CLIP:** Uses `openai/clip-vit-base-patch32` for zero-shot image labels. The first run downloads model weights; a GPU is not required but inference may be slower on CPU.
-- **Whisper:** Uses `faster-whisper` to translate supported multilingual speech into English for baseline classification. Model weights are downloaded on first use. Select a larger model only if your machine can handle it.
+- **CLIP:** Uses `openai/clip-vit-base-patch32` for zero-shot image labels. Weights must already be available locally; runtime downloads are disabled. A GPU is not required, but inference may be slower on CPU.
+- **Whisper:** Uses `faster-whisper` to translate supported multilingual speech into English for baseline classification. Model weights must already be available locally; runtime downloads are disabled. The model is loaded lazily and reused within the process.
 - **OCR:** Uses `pytesseract` as a Python wrapper; the Tesseract system executable is also required.
 - **Video:** OpenCV samples a small number of frames and sends sampled frames to the optional CLIP model. This prototype does not understand every frame or guarantee event detection.
 
-If an optional package, system dependency, model download, or media decoder is unavailable, the service records a processing note and continues where possible.
+If an optional package, local model, system dependency, or media decoder is unavailable, the service records a processing note and continues where possible. Passengers can review the extracted text and suggested category, severity, department, and summary before submitting. Confidence values are rule-based triage signals, not measured model accuracy; uncertain predictions are marked for human review.
 
 ## 4. Test the application
 

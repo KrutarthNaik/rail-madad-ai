@@ -71,6 +71,7 @@ def extract_video_frames(path: Path, enabled: bool = True, max_frames: int = 6) 
     if not enabled:
         info["frame_analysis"] = "disabled"
         return [], info
+    cap = None
     try:
         import cv2
         cap = cv2.VideoCapture(str(path))
@@ -81,19 +82,27 @@ def extract_video_frames(path: Path, enabled: bool = True, max_frames: int = 6) 
         frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         info.update({"fps": fps, "frame_count": frame_count,
                      "duration_seconds": round(frame_count / fps, 2) if fps else None})
+        max_frames = min(max(int(max_frames), 1), 12)
         count = min(max_frames, frame_count) if frame_count else max_frames
         frames: list[Path] = []
         # Sample evenly through the clip rather than decoding every frame.
-        positions = [int(i * max(frame_count - 1, 0) / max(count - 1, 1)) for i in range(count)]
+        positions = [int(i * max(frame_count - 1, 0) / max(count - 1, 1)) for i in range(count)] if frame_count else []
         for idx, pos in enumerate(positions):
             cap.set(cv2.CAP_PROP_POS_FRAMES, pos)
             ok, frame = cap.read()
             if not ok:
                 continue
             frame_path = path.parent / f"{path.stem}_frame_{idx}.jpg"
-            cv2.imwrite(str(frame_path), frame)
-            frames.append(frame_path)
-        cap.release()
+            if cv2.imwrite(str(frame_path), frame):
+                frames.append(frame_path)
+        if not frame_count:
+            for idx in range(count):
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                frame_path = path.parent / f"{path.stem}_frame_{idx}.jpg"
+                if cv2.imwrite(str(frame_path), frame):
+                    frames.append(frame_path)
         info["sampled_frames"] = len(frames)
         info["frame_analysis"] = "sampled"
         return frames, info
@@ -103,6 +112,9 @@ def extract_video_frames(path: Path, enabled: bool = True, max_frames: int = 6) 
     except Exception as exc:
         info["frame_analysis"] = f"unavailable:{type(exc).__name__}"
         return [], info
+    finally:
+        if cap is not None:
+            cap.release()
 
 
 def json_metadata(data: dict[str, Any]) -> str:

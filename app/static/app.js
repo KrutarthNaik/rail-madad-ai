@@ -11,6 +11,7 @@ let selectedAttachments = [];
 let attachmentPreviewUrls = [];
 let maxAttachmentBytes = 25 * 1024 * 1024;
 let submissionInProgress = false;
+let analysisInProgress = false;
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js').catch(() => {}));
 const api = async (url, options = {}) => {
   const response = await fetch(url, options);
@@ -41,6 +42,7 @@ function setPassengerView(signedIn, email = '') {
   if (!signedIn) {
     selectedAttachments = [];
     $('#complaint-form').reset();
+    clearAIReview();
     renderAttachmentPreviews();
     $('#result-card').classList.add('hidden');
     $('#result-card').replaceChildren();
@@ -92,9 +94,49 @@ function renderResult(item) {
       <div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div>
     </div>
     <p class="result-summary">${escapeHtml(item.ai_summary || '')}</p>
-    <p class="micro-copy">AI confidence: ${Math.round((item.ai_confidence || 0) * 100)}% · Method: ${escapeHtml(item.ai_method)}. AI classification is preliminary and awaits authorised staff review.</p>`;
+    <p class="micro-copy">Evidence: ${escapeHtml((item.ai_evidence_sources || []).join(', ') || 'none')} · Rule signal: ${Number(item.ai_confidence || 0).toFixed(2)} · Method: ${escapeHtml(item.ai_method)}. Scores are not measured model accuracy.</p>
+    ${item.manual_review_required ? '<p class="review-warning">This prediction is uncertain or safety-related and requires authorised staff review.</p>' : ''}`;
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
+
+function renderAIReview(item) {
+  const card = $('#ai-preview');
+  card.classList.remove('hidden');
+  const evidenceText = [item.transcript ? `<details><summary>Review extracted transcript</summary><p>${escapeHtml(item.transcript)}</p></details>` : '', item.ocr_text ? `<details><summary>Review extracted image text</summary><p>${escapeHtml(item.ocr_text)}</p></details>` : ''].join('');
+  card.innerHTML = `<div class="ai-review-heading"><b>AI generated details — review before submitting</b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></div><div class="result-grid"><div><small>Category</small><strong>${escapeHtml(item.category)} · ${escapeHtml(item.subcategory)}</strong></div><div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div><div><small>Evidence sources</small><strong>${escapeHtml(item.evidence_sources.join(', ') || 'No readable evidence')}</strong></div><div><small>Rule signal</small><strong>${Number(item.confidence).toFixed(2)} (not accuracy)</strong></div></div><p class="result-summary">${escapeHtml(item.summary)}</p>${evidenceText}<p class="micro-copy">${escapeHtml(item.confidence_info.explanation || '')} ${escapeHtml(item.processing_notes.join(' · '))}</p>${item.manual_review_required ? '<p class="review-warning">Manual review recommended. Check the category, severity, and extracted evidence before submission.</p>' : '<p class="micro-copy">Review the suggested details before submitting; staff will verify the complaint.</p>'}`;
+}
+
+function clearAIReview() {
+  $('#ai-preview').classList.add('hidden');
+  $('#ai-preview').replaceChildren();
+}
+
+$('#complaint-form').elements.description.addEventListener('input', clearAIReview);
+$('#analyze-btn').addEventListener('click', async () => {
+  const description = $('#complaint-form').elements.description.value.trim();
+  if (!description && selectedAttachments.length === 0) {
+    showMessage('Enter a complaint description or attach at least one file.', 'error');
+    return;
+  }
+  if (analysisInProgress) return;
+  analysisInProgress = true;
+  const button = $('#analyze-btn');
+  button.disabled = true;
+  button.textContent = 'Analyzing…';
+  const body = new FormData();
+  body.append('description', description);
+  selectedAttachments.forEach(file => body.append('files', file, file.name));
+  try {
+    const result = await api('/api/complaints/analyse', {method:'POST', body});
+    renderAIReview(result);
+  } catch (error) {
+    showMessage(`AI review could not be completed: ${error.message}. You can still submit for manual review.`, 'error');
+  } finally {
+    analysisInProgress = false;
+    button.disabled = false;
+    button.textContent = 'Review AI details';
+  }
+});
 
 function renderAttachmentPreviews() {
   attachmentPreviewUrls.forEach(url => URL.revokeObjectURL(url));
@@ -111,6 +153,7 @@ function renderAttachmentPreviews() {
   }).join('');
   list.querySelectorAll('[data-remove-attachment]').forEach(button => button.addEventListener('click', () => {
     selectedAttachments.splice(Number(button.dataset.removeAttachment), 1);
+    clearAIReview();
     renderAttachmentPreviews();
   }));
 }
@@ -138,6 +181,7 @@ $('#media-file').addEventListener('change', event => {
     return;
   }
   selectedAttachments.push(...incoming);
+  clearAIReview();
   $('#submit-message').classList.add('hidden');
   renderAttachmentPreviews();
 });
@@ -166,6 +210,7 @@ $('#complaint-form').addEventListener('submit', async (event) => {
     showMessage(`Complaint ${result.complaint_id} was registered. Save this ID to track the complaint.`, 'success');
     form.reset();
     selectedAttachments = [];
+    clearAIReview();
     renderAttachmentPreviews();
   } catch (error) {
     showMessage(error.message, 'error');
