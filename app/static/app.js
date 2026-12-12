@@ -4,6 +4,12 @@ let staffUsers = [];
 let departmentNames = [];
 let categoryNames = ['Cleanliness','Coach Maintenance','Electrical','Water Supply','Staff Behaviour','Security','Catering','Medical Assistance','Other'];
 let passengerSignedIn = false;
+let currentPassengerEmail = '';
+let offlineModeActive = false;
+let editingQueueKey = null;
+let syncInProgress = false;
+let draftSaveTimer = null;
+let sessionSubmittedReceipts = [];
 let notificationTimer = null;
 let dashboardPage = 1;
 let dashboardPages = 1;
@@ -21,7 +27,9 @@ const api = async (url, options = {}) => {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = Array.isArray(data.detail) ? data.detail.map(item => item.msg || 'Invalid value').join('. ') : data.detail;
-    throw new Error(detail || `Request failed (${response.status})`);
+    const err = new Error(detail || `Request failed (${response.status})`);
+    err.status = response.status;
+    throw err;
   }
   return data;
 };
@@ -281,24 +289,438 @@ $('#evidence-dialog-close')?.addEventListener('click', () => {
   else dialog?.removeAttribute('open');
 });
 
-function setPassengerView(signedIn, email = '') {
-  passengerSignedIn = signedIn;
-  $('#passenger-auth-forms').classList.toggle('hidden', signedIn);
-  $('#passenger-logout').classList.toggle('hidden', !signedIn);
-  $('#passenger-complaint-area').classList.toggle('hidden', !signedIn);
-  $('#passenger-tracking-card').classList.toggle('hidden', !signedIn);
-  if (!signedIn) {
+function updateOfflineBanner() {
+  const banner = $('#offline-banner');
+  const submitBtn = $('#submit-btn');
+  const offline = !navigator.onLine || offlineModeActive;
+  if (banner) {
+    banner.classList.toggle('hidden', !offline);
+    if (offline) {
+      banner.innerHTML = '<strong>Offline mode — saved drafts stay on this device only.</strong><p>Complaints saved while offline have <b>NOT</b> reached railway staff and will sync only after connectivity returns with your signed-in passenger account. For urgent medical or safety emergencies, alert on-board railway staff (TTE/RPF) or call <b>139 / 112</b> immediately.</p>';
+    } else {
+      banner.textContent = '';
+    }
+  }
+  if (submitBtn && !submissionInProgress) {
+    submitBtn.innerHTML = !navigator.onLine
+      ? 'Save offline to queue <span>→</span>'
+      : (editingQueueKey ? 'Submit updated draft <span>→</span>' : 'Submit complaint <span>→</span>');
+  }
+  updateOfflineEmergencyInline();
+}
+
+function updateOfflineEmergencyInline() {
+  const warningEl = $('#offline-emergency-inline');
+  const form = $('#complaint-form');
+  if (!warningEl || !form) return;
+  const desc = form.elements.description?.value || '';
+  const show = (!navigator.onLine || offlineModeActive) && window.RailMadadOffline?.detectOfflineEmergencyText(desc);
+  warningEl.classList.toggle('hidden', !show);
+  warningEl.textContent = show
+    ? 'EMERGENCY WARNING (OFFLINE): Locally queued complaints have NOT been received by railway control. Alert on-board staff or call 139 / 112 immediately instead of waiting for synchronization.'
+    : '';
+}
+
+function getComplaintFormFields() {
+  const form = $('#complaint-form');
+  if (!form) return {};
+  return {
+    passenger_name: form.elements.passenger_name?.value || '',
+    passenger_contact: form.elements.passenger_contact?.value || '',
+    train_number: form.elements.train_number?.value || '',
+    train_name: form.elements.train_name?.value || '',
+    coach_number: form.elements.coach_number?.value || '',
+    seat_number: form.elements.seat_number?.value || '',
+    journey_date: form.elements.journey_date?.value || '',
+    journey_from: form.elements.journey_from?.value || '',
+    journey_to: form.elements.journey_to?.value || '',
+    description: form.elements.description?.value || '',
+  };
+}
+
+function applyComplaintFormFields(fields = {}) {
+  const form = $('#complaint-form');
+  if (!form) return;
+  for (const key of ['passenger_name','passenger_contact','train_number','train_name','coach_number','seat_number','journey_date','journey_from','journey_to','description']) {
+    if (form.elements[key]) form.elements[key].value = fields[key] || '';
+  }
+  updateOfflineEmergencyInline();
+}
+
+function renderDraftEditBanner() {
+  const banner = $('#draft-edit-banner');
+  if (!banner) return;
+  banner.classList.toggle('hidden', !editingQueueKey);
+  if (!editingQueueKey) {
+    banner.textContent = '';
+    return;
+  }
+  banner.innerHTML = `<span>Editing queued draft <b>${escapeHtml(editingQueueKey)}</b>. Saving or submitting updates this local draft.</span><button type="button" class="update-btn" id="cancel-draft-edit-btn">Cancel edit</button>`;
+  $('#cancel-draft-edit-btn')?.addEventListener('click', async () => {
+    editingQueueKey = null;
     selectedAttachments = [];
     $('#complaint-form').reset();
     clearAIReview();
     renderAttachmentPreviews();
+    renderDraftEditBanner();
+    updateOfflineBanner();
+    await window.RailMadadOffline?.clearActiveDraft().catch(() => {});
+  });
+}
+
+function scheduleActiveDraftSave() {
+  if (!window.RailMadadOffline) return;
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(async () => {
+    const fields = getComplaintFormFields();
+    const hasContent = Object.values(fields).some(v => String(v || '').trim()) || selectedAttachments.length > 0;
+    try {
+      if (!hasContent && !editingQueueKey) {
+        await window.RailMadadOffline.clearActiveDraft();
+        return;
+      }
+      await window.RailMadadOffline.saveActiveDraft(fields, selectedAttachments, currentPassengerEmail || null, editingQueueKey);
+    } catch (err) {
+      if (window.RailMadadOffline.isQuotaError(err)) {
+        showMessage(window.RailMadadOffline.formatStorageError(err), 'error');
+      }
+    }
+  }, 250);
+}
+
+async function restoreWorkingDraftIfAvailable() {
+  if (!window.RailMadadOffline) return;
+  try {
+    const draft = await window.RailMadadOffline.loadActiveDraft();
+    if (!draft) return;
+    if (draft.ownerEmail && currentPassengerEmail && draft.ownerEmail.toLowerCase() !== currentPassengerEmail.toLowerCase()) {
+      return;
+    }
+    applyComplaintFormFields(draft.fields || {});
+    selectedAttachments = window.RailMadadOffline.deserializeFiles(draft.attachments || []);
+    editingQueueKey = draft.editingQueueKey || null;
+    renderAttachmentPreviews();
+    renderDraftEditBanner();
+    updateOfflineBanner();
+  } catch (_) {}
+}
+
+function buildComplaintFormData(fields, files, idempotencyKey, expectedOwnerEmail) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields || {})) {
+    if (v != null && String(v) !== '') fd.append(k, String(v));
+  }
+  if (idempotencyKey) fd.append('idempotency_key', idempotencyKey);
+  if (expectedOwnerEmail) fd.append('expected_passenger_email', expectedOwnerEmail);
+  for (const file of Array.from(files || [])) {
+    fd.append('files', file, file.name || 'attachment');
+  }
+  return fd;
+}
+
+async function queueComplaintLocally(fields, files, { idempotencyKey = null, status = 'pending', lastError = null, errorCode = null } = {}) {
+  const offline = window.RailMadadOffline;
+  const errMsg = offline.validateAttachments(files, maxAttachmentBytes);
+  if (errMsg) {
+    showMessage(errMsg, 'error');
+    return null;
+  }
+  const cleanDesc = String(fields.description || '').trim();
+  if (!cleanDesc && (!files || !files.length)) {
+    showMessage('Enter a complaint description or attach at least one file.', 'error');
+    return null;
+  }
+  const key = idempotencyKey || offline.generateIdempotencyKey();
+  try {
+    const serialized = await offline.serializeFiles(files);
+    const existing = await offline.getPendingComplaint(key);
+    const record = {
+      idempotencyKey: key,
+      ownerEmail: (existing && existing.ownerEmail) || currentPassengerEmail || null,
+      status,
+      lastError,
+      errorCode,
+      fields,
+      attachments: serialized,
+      createdAt: (existing && existing.createdAt) || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    await offline.savePendingComplaint(record);
+    await offline.clearActiveDraft().catch(() => {});
+    editingQueueKey = null;
+    selectedAttachments = [];
+    $('#complaint-form')?.reset();
+    clearAIReview();
+    renderAttachmentPreviews();
+    renderDraftEditBanner();
+    updateOfflineBanner();
+    const bgRegistered = await offline.requestBackgroundSync();
+    await refreshOfflineQueuePanel(
+      status === 'failed'
+        ? lastError
+        : (bgRegistered
+            ? 'Saved offline on this device. Background sync is requested when connectivity returns; manual Retry also remains available.'
+            : 'Saved offline on this device (NOT sent to railway staff yet). Use "Sync queued now" once back online.')
+    );
+    return record;
+  } catch (err) {
+    showMessage(offline.formatStorageError(err), 'error');
+    return null;
+  }
+}
+
+async function refreshOfflineQueuePanel(customMessage = '') {
+  const card = $('#offline-queue-card');
+  const listEl = $('#offline-queue-list');
+  const msgEl = $('#offline-queue-message');
+  const syncBtn = $('#sync-queue-btn');
+  const clearBtn = $('#clear-queue-btn');
+  if (!card || !listEl || !window.RailMadadOffline) return;
+  let items = [];
+  try {
+    items = await window.RailMadadOffline.listPendingComplaints();
+  } catch (err) {
+    card.classList.remove('hidden');
+    if (msgEl) msgEl.textContent = window.RailMadadOffline.formatStorageError(err);
+    return;
+  }
+  const hasAny = items.length > 0 || sessionSubmittedReceipts.length > 0;
+  card.classList.toggle('hidden', !hasAny);
+  if (!hasAny) {
+    listEl.replaceChildren();
+    if (msgEl) msgEl.textContent = '';
+    return;
+  }
+  if (syncBtn) syncBtn.disabled = syncInProgress || !items.length || !navigator.onLine || !passengerSignedIn;
+  if (clearBtn) clearBtn.disabled = syncInProgress || !items.length;
+  if (msgEl) {
+    msgEl.textContent = customMessage || (
+      !passengerSignedIn && items.length
+        ? 'Sign in with your passenger account to synchronize queued drafts, or delete unsent drafts from this device.'
+        : (items.length ? `${items.length} local draft${items.length === 1 ? '' : 's'} stored in IndexedDB awaiting sync.` : 'All queued complaints in this session have been synchronized and cleared from local storage.')
+    );
+  }
+  const pendingHtml = items.map(item => {
+    const owner = item.ownerEmail || '';
+    const wrongAccount = Boolean(owner && currentPassengerEmail && owner.toLowerCase() !== currentPassengerEmail.toLowerCase());
+    const unassignedDraft = !owner && passengerSignedIn;
+    const stateLabel = item.status === 'syncing' ? 'Syncing' : (item.status === 'failed' ? 'Failed' : 'Pending');
+    const summaryText = (item.fields?.description || '').trim() || `${(item.attachments || []).length} attachment(s) only`;
+    const attNames = (item.attachments || []).map(a => a.name).join(', ');
+    const routeMeta = [item.fields?.train_number ? `Train ${item.fields.train_number}` : '', item.fields?.coach_number ? `Coach ${item.fields.coach_number}` : ''].filter(Boolean).join(' / ');
+    const ownerNote = owner
+      ? (wrongAccount ? `Locked to ${owner} (sign in with that account to sync)` : `Account: ${owner}`)
+      : 'Created before sign-in (review & claim to submit)';
+    const errorHtml = item.lastError ? `<p class="evidence-status">${escapeHtml(item.lastError)}</p>` : '';
+    const canRetry = navigator.onLine && passengerSignedIn && !wrongAccount && item.status !== 'syncing';
+    const retryLabel = unassignedDraft ? 'Claim & submit' : 'Retry';
+    const editBtn = wrongAccount || item.status === 'syncing' ? '' : `<button type="button" class="update-btn" data-queue-edit="${escapeHtml(item.idempotencyKey)}">Edit</button>`;
+    const retryBtn = `<button type="button" class="update-btn" data-queue-retry="${escapeHtml(item.idempotencyKey)}" ${canRetry ? '' : 'disabled'}>${retryLabel}</button>`;
+    const delBtn = item.status === 'syncing' ? '' : `<button type="button" class="attachment-remove" data-queue-delete="${escapeHtml(item.idempotencyKey)}">Delete</button>`;
+    return `<div class="offline-queue-item">
+      <div class="offline-queue-top">
+        <span><b>Local draft</b> <small>${escapeHtml(item.idempotencyKey)}</small></span>
+        <span class="queue-status-pill ${escapeHtml(item.status || 'pending')}">${escapeHtml(stateLabel)}</span>
+      </div>
+      <p class="result-summary">${escapeHtml(summaryText.slice(0, 140))}${summaryText.length > 140 ? '…' : ''}</p>
+      <p class="micro-copy">${escapeHtml(routeMeta || 'No train/coach entered')}${attNames ? ` · Files: ${escapeHtml(attNames)}` : ''} · Saved ${escapeHtml(new Date(item.updatedAt || item.createdAt).toLocaleString())} · ${escapeHtml(ownerNote)}</p>
+      ${errorHtml}
+      <div class="form-actions">${editBtn}${retryBtn}${delBtn}</div>
+    </div>`;
+  }).join('');
+
+  const receiptsHtml = sessionSubmittedReceipts.map(r => `<div class="offline-queue-item is-submitted">
+    <div class="offline-queue-top">
+      <span><b>Server Complaint ${escapeHtml(r.serverComplaintId)}</b> <small>(${escapeHtml(r.idempotencyKey)})</small></span>
+      <span class="queue-status-pill submitted">Submitted</span>
+    </div>
+    <p class="micro-copy">${escapeHtml(r.category)} · Synchronized at ${escapeHtml(new Date(r.submittedAt).toLocaleString())}${r.replayed ? ' · Deduplicated safely by server idempotency key' : ''} · Sensitive draft removed from device storage.</p>
+  </div>`).join('');
+
+  listEl.innerHTML = pendingHtml + receiptsHtml;
+  listEl.querySelectorAll('[data-queue-edit]').forEach(btn => btn.addEventListener('click', async () => {
+    const key = btn.dataset.queueEdit;
+    const item = await window.RailMadadOffline.getPendingComplaint(key);
+    if (!item) return;
+    if (item.ownerEmail && currentPassengerEmail && item.ownerEmail.toLowerCase() !== currentPassengerEmail.toLowerCase()) {
+      await refreshOfflineQueuePanel(`Draft ${key} belongs to ${item.ownerEmail} and cannot be edited under ${currentPassengerEmail}.`);
+      return;
+    }
+    applyComplaintFormFields(item.fields || {});
+    selectedAttachments = window.RailMadadOffline.deserializeFiles(item.attachments || []);
+    editingQueueKey = key;
+    renderAttachmentPreviews();
+    renderDraftEditBanner();
+    updateOfflineBanner();
+    await window.RailMadadOffline.saveActiveDraft(item.fields || {}, selectedAttachments, currentPassengerEmail || null, editingQueueKey).catch(() => {});
+    $('#complaint-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+  listEl.querySelectorAll('[data-queue-retry]').forEach(btn => btn.addEventListener('click', () => {
+    syncOfflineQueue({ auto: false, targetKey: btn.dataset.queueRetry, claimUnassigned: true });
+  }));
+  listEl.querySelectorAll('[data-queue-delete]').forEach(btn => btn.addEventListener('click', async () => {
+    const key = btn.dataset.queueDelete;
+    await window.RailMadadOffline.deletePendingComplaint(key);
+    if (editingQueueKey === key) {
+      editingQueueKey = null;
+      renderDraftEditBanner();
+    }
+    await refreshOfflineQueuePanel('Local draft deleted from this device.');
+  }));
+}
+
+async function syncOfflineQueue({ auto = false, targetKey = null, claimUnassigned = false } = {}) {
+  if (syncInProgress || !window.RailMadadOffline) return;
+  if (!navigator.onLine) {
+    await refreshOfflineQueuePanel('You are currently offline. Sync will run automatically when connectivity returns.');
+    return;
+  }
+  let sessionUser;
+  try {
+    sessionUser = await api('/api/auth/session');
+  } catch (err) {
+    if (err.status === 401) {
+      setPassengerView(false);
+      await refreshOfflineQueuePanel('Your passenger session expired. Sign in again to synchronize your queued drafts.');
+    }
+    return;
+  }
+  if (!sessionUser || sessionUser.type !== 'passenger') return;
+  currentPassengerEmail = sessionUser.email;
+  passengerSignedIn = true;
+  offlineModeActive = false;
+  window.RailMadadOffline.setOfflineMeta({ ownerEmail: sessionUser.email });
+  updateOfflineBanner();
+
+  const items = await window.RailMadadOffline.listPendingComplaints();
+  const candidates = targetKey ? items.filter(i => i.idempotencyKey === targetKey) : items;
+  if (!candidates.length) {
+    await refreshOfflineQueuePanel();
+    return;
+  }
+
+  syncInProgress = true;
+  await refreshOfflineQueuePanel('Synchronizing queued complaints…');
+  let syncedCount = 0;
+  try {
+    for (const item of candidates) {
+      if (item.ownerEmail && item.ownerEmail.toLowerCase() !== currentPassengerEmail.toLowerCase()) {
+        await window.RailMadadOffline.updatePendingComplaint(item.idempotencyKey, {
+          status: 'failed',
+          errorCode: 'account_mismatch',
+          lastError: `Queued under ${item.ownerEmail}; cannot submit while signed in as ${currentPassengerEmail}.`,
+        });
+        continue;
+      }
+      if (!item.ownerEmail && auto && !claimUnassigned) {
+        continue;
+      }
+      await window.RailMadadOffline.updatePendingComplaint(item.idempotencyKey, {
+        status: 'syncing',
+        lastError: null,
+        errorCode: null,
+      });
+      await refreshOfflineQueuePanel('Synchronizing queued complaints…');
+
+      const files = window.RailMadadOffline.deserializeFiles(item.attachments || []);
+      const formData = buildComplaintFormData(
+        item.fields || {},
+        files,
+        item.idempotencyKey,
+        item.ownerEmail || currentPassengerEmail,
+      );
+      try {
+        const res = await fetch('/api/complaints', {
+          method: 'POST',
+          headers: {
+            'Idempotency-Key': item.idempotencyKey,
+            'X-Expected-Passenger-Email': item.ownerEmail || currentPassengerEmail,
+          },
+          body: formData,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const detail = Array.isArray(data.detail) ? data.detail.map(d => d.msg || 'Invalid value').join('. ') : data.detail;
+          if (res.status === 401) {
+            await window.RailMadadOffline.updatePendingComplaint(item.idempotencyKey, {
+              status: 'failed',
+              errorCode: 'expired_session',
+              lastError: 'Session expired during upload. Sign in again and click Retry.',
+            });
+            setPassengerView(false);
+            break;
+          }
+          await window.RailMadadOffline.updatePendingComplaint(item.idempotencyKey, {
+            status: 'failed',
+            errorCode: `http_${res.status}`,
+            lastError: detail || `Sync failed (${res.status}). Edit or retry when ready.`,
+          });
+          continue;
+        }
+        await window.RailMadadOffline.deletePendingComplaint(item.idempotencyKey);
+        if (editingQueueKey === item.idempotencyKey) {
+          editingQueueKey = null;
+          renderDraftEditBanner();
+        }
+        sessionSubmittedReceipts.unshift({
+          serverComplaintId: data.complaint_id,
+          idempotencyKey: item.idempotencyKey,
+          category: data.category || 'Complaint',
+          submittedAt: new Date().toISOString(),
+          replayed: res.headers.get('x-idempotency-replayed') === 'true',
+        });
+        renderResult(data);
+        showMessage(`Queued complaint synced as ${data.complaint_id}. Local draft data was removed from this device.`, 'success');
+        syncedCount += 1;
+      } catch (_) {
+        await window.RailMadadOffline.updatePendingComplaint(item.idempotencyKey, {
+          status: 'pending',
+          errorCode: 'network',
+          lastError: 'Connection interrupted during upload. Safe to retry with duplicate protection.',
+        });
+      }
+    }
+  } finally {
+    syncInProgress = false;
+    await refreshOfflineQueuePanel(
+      syncedCount ? `Synchronized ${syncedCount} complaint${syncedCount === 1 ? '' : 's'} with the server.` : ''
+    );
+  }
+}
+
+function setPassengerView(signedIn, email = '') {
+  passengerSignedIn = signedIn;
+  if (signedIn && email) {
+    currentPassengerEmail = email;
+    offlineModeActive = false;
+    window.RailMadadOffline?.setOfflineMeta({ ownerEmail: email });
+  } else if (!offlineModeActive) {
+    currentPassengerEmail = '';
+  }
+  const showComplaintForm = signedIn || offlineModeActive;
+  $('#passenger-auth-forms').classList.toggle('hidden', signedIn);
+  $('#passenger-logout').classList.toggle('hidden', !signedIn);
+  $('#passenger-complaint-area').classList.toggle('hidden', !showComplaintForm);
+  $('#passenger-tracking-card').classList.toggle('hidden', !signedIn);
+  if (!signedIn && !offlineModeActive) {
+    editingQueueKey = null;
+    selectedAttachments = [];
+    $('#complaint-form').reset();
+    clearAIReview();
+    renderAttachmentPreviews();
+    renderDraftEditBanner();
     $('#result-card').classList.add('hidden');
     $('#result-card').replaceChildren();
     $('#track-result').classList.add('hidden');
     $('#track-result').replaceChildren();
     $('#track-id').value = '';
   }
-  $('#passenger-auth-message').textContent = signedIn ? `Signed in as ${email}. You can submit and track your complaints.` : 'Sign in or register to submit and track your complaints.';
+  $('#passenger-auth-message').textContent = signedIn
+    ? `Signed in as ${email}. You can submit and track your complaints.`
+    : (offlineModeActive
+        ? `Offline draft mode${currentPassengerEmail ? ` (${currentPassengerEmail})` : ''}. Drafts saved now will sync once online and authenticated.`
+        : 'Sign in or register to submit and track your complaints.');
+  updateOfflineBanner();
 }
 
 async function passengerAuth(form, endpoint) {
@@ -306,9 +728,12 @@ async function passengerAuth(form, endpoint) {
   const identity = await api(endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({email:values.get('email'), password:values.get('password')})});
   form.reset();
   staffRole = '';
+  offlineModeActive = false;
   setStaffView(false);
   setPassengerView(true, identity.email);
   startNotificationPolling();
+  await restoreWorkingDraftIfAvailable();
+  await syncOfflineQueue({ auto: true });
 }
 
 $('#passenger-login').addEventListener('submit', async event => {
@@ -324,11 +749,44 @@ $('#passenger-register').addEventListener('submit', async event => {
 });
 
 $('#passenger-logout').addEventListener('click', async () => {
-  await api('/api/auth/logout', {method:'POST'});
+  await api('/api/auth/logout', {method:'POST'}).catch(() => {});
+  offlineModeActive = false;
+  sessionSubmittedReceipts = [];
+  window.RailMadadOffline?.clearOfflineMetaOwner();
+  await window.RailMadadOffline?.clearActiveDraft().catch(() => {});
   setPassengerView(false);
   if (notificationTimer) clearInterval(notificationTimer);
   notificationTimer = null;
+  await refreshOfflineQueuePanel('Signed out. Any remaining local drafts stay locked to their original account.');
 });
+
+$('#sync-queue-btn')?.addEventListener('click', () => syncOfflineQueue({ auto: false, claimUnassigned: false }));
+$('#clear-queue-btn')?.addEventListener('click', async () => {
+  if (!window.RailMadadOffline) return;
+  await window.RailMadadOffline.clearPendingComplaints();
+  if (editingQueueKey) {
+    editingQueueKey = null;
+    renderDraftEditBanner();
+  }
+  await refreshOfflineQueuePanel('All local drafts removed from this device.');
+});
+window.addEventListener('online', () => {
+  offlineModeActive = false;
+  updateOfflineBanner();
+  refreshOfflineQueuePanel();
+  syncOfflineQueue({ auto: true });
+});
+window.addEventListener('offline', () => {
+  updateOfflineBanner();
+  refreshOfflineQueuePanel('Device went offline. Drafts remain safely queued on this device.');
+});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'RAIL_MADAD_SYNC_QUEUE') {
+      syncOfflineQueue({ auto: true });
+    }
+  });
+}
 
 function renderResult(item) {
   const el = $('#result-card');
@@ -384,7 +842,19 @@ function clearAIReview() {
   $('#ai-preview').replaceChildren();
 }
 
-$('#complaint-form').elements.description.addEventListener('input', clearAIReview);
+$('#complaint-form').elements.description.addEventListener('input', () => { clearAIReview(); updateOfflineEmergencyInline(); });
+$('#complaint-form').addEventListener('input', scheduleActiveDraftSave);
+$('#complaint-form').addEventListener('change', scheduleActiveDraftSave);
+$('#save-draft-btn')?.addEventListener('click', async () => {
+  const fields = getComplaintFormFields();
+  const saved = await queueComplaintLocally(fields, selectedAttachments, {
+    idempotencyKey: editingQueueKey,
+    status: 'pending',
+  });
+  if (saved) {
+    showMessage(`Draft ${saved.idempotencyKey} saved locally on this device (not submitted to railway staff yet).`, 'success');
+  }
+});
 $('#analyze-btn').addEventListener('click', async () => {
   const description = $('#complaint-form').elements.description.value.trim();
   if (!description && selectedAttachments.length === 0) {
@@ -428,69 +898,135 @@ function renderAttachmentPreviews() {
     selectedAttachments.splice(Number(button.dataset.removeAttachment), 1);
     clearAIReview();
     renderAttachmentPreviews();
+    scheduleActiveDraftSave();
   }));
 }
 
 $('#media-file').addEventListener('change', event => {
   const incoming = Array.from(event.target.files || []);
   event.target.value = '';
-  if (selectedAttachments.length + incoming.length > 5) {
-    showMessage('Choose no more than 5 attachments.', 'error');
-    return;
-  }
-  const allowed = new Set(['jpg','jpeg','png','webp','mp4','mov','avi','mkv','mp3','wav','m4a','aac','ogg']);
-  const invalid = incoming.find(file => !allowed.has(file.name.split('.').pop().toLowerCase()));
-  if (invalid) {
-    showMessage(`${invalid.name} has an unsupported file type. Choose an image, audio or video file from the accepted formats.`, 'error');
-    return;
-  }
-  if (incoming.some(file => file.size === 0)) {
-    showMessage('An attachment is empty. Remove it and choose a non-empty file.', 'error');
-    return;
-  }
-  const total = [...selectedAttachments, ...incoming].reduce((sum, file) => sum + file.size, 0);
-  if (total > maxAttachmentBytes) {
-    showMessage(`Combined attachments exceed the ${Math.round(maxAttachmentBytes / 1024 / 1024)} MB upload limit.`, 'error');
+  const validationErr = window.RailMadadOffline
+    ? window.RailMadadOffline.validateAttachments([...selectedAttachments, ...incoming], maxAttachmentBytes)
+    : '';
+  if (validationErr) {
+    showMessage(validationErr, 'error');
     return;
   }
   selectedAttachments.push(...incoming);
   clearAIReview();
   $('#submit-message').classList.add('hidden');
   renderAttachmentPreviews();
+  scheduleActiveDraftSave();
 });
 
 $('#complaint-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (submissionInProgress) return;
   const form = event.currentTarget;
-  if (!form.elements.description.value.trim() && selectedAttachments.length === 0) {
+  const fields = getComplaintFormFields();
+  if (!fields.description.trim() && selectedAttachments.length === 0) {
     showMessage('Enter a complaint description or attach at least one file.', 'error');
+    return;
+  }
+  const validationErr = window.RailMadadOffline
+    ? window.RailMadadOffline.validateAttachments(selectedAttachments, maxAttachmentBytes)
+    : '';
+  if (validationErr) {
+    showMessage(validationErr, 'error');
     return;
   }
   submissionInProgress = true;
   const button = $('#submit-btn');
   button.disabled = true;
-  button.textContent = 'Submitting…';
   $('#result-card').classList.add('hidden');
+  const activeKey = editingQueueKey || window.RailMadadOffline.generateIdempotencyKey();
+
+  if (!navigator.onLine || offlineModeActive || !passengerSignedIn) {
+    try {
+      const saved = await queueComplaintLocally(fields, selectedAttachments, {
+        idempotencyKey: activeKey,
+        status: 'pending',
+        lastError: !passengerSignedIn && navigator.onLine ? 'Sign in with your passenger account to submit this queued draft.' : null,
+      });
+      if (saved) {
+        showMessage(
+          `Saved offline as draft ${saved.idempotencyKey} on this device. It has NOT reached railway staff yet and will sync automatically when you are online and signed in.`,
+          'success'
+        );
+      }
+    } finally {
+      submissionInProgress = false;
+      button.disabled = false;
+      updateOfflineBanner();
+    }
+    return;
+  }
+
+  button.textContent = 'Submitting…';
+  const expectedEmail = currentPassengerEmail;
+  const formData = buildComplaintFormData(fields, selectedAttachments, activeKey, expectedEmail);
   try {
-    const formData = new FormData(form);
-    formData.delete('files');
-    formData.delete('file');
-    formData.delete('pnr');
-    selectedAttachments.forEach(file => formData.append('files', file, file.name));
-    const result = await api('/api/complaints', { method: 'POST', body: formData });
-    renderResult(result);
-    showMessage(`Complaint ${result.complaint_id} was registered. Save this ID to track the complaint.`, 'success');
-    form.reset();
+    const res = await fetch('/api/complaints', {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': activeKey,
+        'X-Expected-Passenger-Email': expectedEmail,
+      },
+      body: formData,
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = Array.isArray(result.detail) ? result.detail.map(item => item.msg || 'Invalid value').join('. ') : result.detail;
+      if (res.status === 401) {
+        const queued = await queueComplaintLocally(fields, selectedAttachments, {
+          idempotencyKey: activeKey,
+          status: 'failed',
+          errorCode: 'expired_session',
+          lastError: 'Your passenger session expired before upload finished. Draft saved locally — sign in again and click Retry.',
+        });
+        setPassengerView(false);
+        if (queued) showMessage('Session expired. Your complaint and attachments were preserved in your local offline queue.', 'error');
+        return;
+      }
+      throw new Error(detail || `Request failed (${res.status})`);
+    }
+    if (editingQueueKey) {
+      await window.RailMadadOffline.deletePendingComplaint(editingQueueKey).catch(() => {});
+    }
+    await window.RailMadadOffline.clearActiveDraft().catch(() => {});
+    editingQueueKey = null;
     selectedAttachments = [];
+    form.reset();
     clearAIReview();
     renderAttachmentPreviews();
+    renderDraftEditBanner();
+    sessionSubmittedReceipts.unshift({
+      serverComplaintId: result.complaint_id,
+      idempotencyKey: activeKey,
+      category: result.category || 'Complaint',
+      submittedAt: new Date().toISOString(),
+      replayed: res.headers.get('x-idempotency-replayed') === 'true',
+    });
+    renderResult(result);
+    showMessage(`Complaint ${result.complaint_id} was registered on the server. Save this ID to track the complaint.`, 'success');
+    await refreshOfflineQueuePanel();
   } catch (error) {
-    showMessage(error.message, 'error');
+    if (!navigator.onLine || error instanceof TypeError) {
+      const queued = await queueComplaintLocally(fields, selectedAttachments, {
+        idempotencyKey: activeKey,
+        status: 'pending',
+        lastError: 'Network unavailable during submit — saved locally with duplicate protection.',
+      });
+      if (queued) {
+        showMessage(`Network unavailable. Saved locally as ${queued.idempotencyKey} and ready to retry safely without duplicates.`, 'error');
+      }
+    } else {
+      showMessage(error.message, 'error');
+    }
   } finally {
     submissionInProgress = false;
     button.disabled = false;
-    button.innerHTML = 'Submit complaint <span>→</span>';
+    updateOfflineBanner();
   }
 });
 
@@ -1144,6 +1680,12 @@ $('#chat-form').addEventListener('submit', async (event) => {
 });
 
 (async function init(){
+  const cachedMeta = window.RailMadadOffline ? window.RailMadadOffline.getOfflineMeta() : {};
+  if (cachedMeta.maxUploadMb) {
+    maxAttachmentBytes = Number(cachedMeta.maxUploadMb) * 1024 * 1024;
+    const maxEl = $('#max-upload');
+    if (maxEl) maxEl.textContent = cachedMeta.maxUploadMb;
+  }
   try {
     const config = await api('/api/config');
     departmentNames = config.departments || [];
@@ -1152,6 +1694,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
     $('#filter-department').innerHTML = '<option value="">All departments</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
     $('#max-upload').textContent = config.max_upload_mb;
     maxAttachmentBytes = config.max_upload_mb * 1024 * 1024;
+    window.RailMadadOffline?.setOfflineMeta({ maxUploadMb: config.max_upload_mb });
     if (!config.auth_configured) {
       $('#passenger-auth-message').textContent = 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.';
       document.querySelectorAll('#passenger-auth-forms button').forEach(button => { button.disabled = true; });
@@ -1163,13 +1706,18 @@ $('#chat-form').addEventListener('submit', async (event) => {
     }
   } catch (e) {
     console.error(e);
-    $('#staff-auth-message').textContent = `Could not check staff sign-in configuration: ${e.message}`;
+    if (navigator.onLine) {
+      $('#staff-auth-message').textContent = `Could not check staff sign-in configuration: ${e.message}`;
+    } else {
+      $('#staff-auth-message').textContent = 'Offline mode — staff console requires server connectivity.';
+    }
     updateStaffLoginButton();
   }
   try {
     const user = await api('/api/auth/session');
     if (user.type === 'staff') {
       staffRole = user.role;
+      offlineModeActive = false;
       setStaffView(true, user.username);
       window.location.hash = 'staff';
       startNotificationPolling();
@@ -1178,10 +1726,27 @@ $('#chat-form').addEventListener('submit', async (event) => {
       await refreshDashboard();
     } else {
       setStaffView(false);
+      offlineModeActive = false;
       setPassengerView(true, user.email);
       startNotificationPolling();
+      await restoreWorkingDraftIfAvailable();
+      await syncOfflineQueue({ auto: true });
     }
-  } catch (e) { setStaffView(false); setPassengerView(false); }
+  } catch (e) {
+    setStaffView(false);
+    const isNetworkOffline = !navigator.onLine || (e && !e.status);
+    if (isNetworkOffline) {
+      offlineModeActive = true;
+      currentPassengerEmail = cachedMeta.ownerEmail || '';
+      setPassengerView(false);
+      await restoreWorkingDraftIfAvailable();
+    } else {
+      offlineModeActive = false;
+      setPassengerView(false);
+    }
+    await refreshOfflineQueuePanel();
+  }
+  updateOfflineBanner();
 })();
 
 

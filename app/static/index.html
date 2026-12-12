@@ -47,6 +47,7 @@
 
       <section class="section" id="submit">
         <div class="section-heading"><div><span class="eyebrow">01 / PASSENGER PORTAL</span><h2>Tell us what happened.</h2><p>Share the issue in the format that is easiest for you.</p></div><span class="section-index">01</span></div>
+        <div id="offline-banner" class="offline-banner hidden" role="status" aria-live="polite"></div>
         <div class="card passenger-auth" id="passenger-auth">
           <strong>Passenger account</strong><span id="passenger-auth-message" class="micro-copy">Sign in or register to submit and track your complaints.</span>
           <div id="passenger-auth-forms" class="passenger-auth-forms">
@@ -57,6 +58,7 @@
         </div>
         <div class="form-layout hidden" id="passenger-complaint-area">
           <form id="complaint-form" class="card complaint-form">
+            <div id="draft-edit-banner" class="draft-edit-banner hidden"></div>
             <div class="form-section-title"><span class="step-number">1</span><div><strong>Journey details</strong><small>Help the team locate you and the issue.</small></div></div>
             <div class="pnr-lookup"><label>Optional 10-digit PNR (masked)<input id="pnr-value" name="pnr" type="password" inputmode="numeric" autocomplete="off" maxlength="10" placeholder="Enter PNR" /></label><button class="update-btn" id="pnr-lookup" type="button">Check journey details</button><small id="journey-lookup-message" role="status">Verification may be unavailable; you can always enter journey details manually.</small></div>
             <div class="field-grid">
@@ -75,8 +77,9 @@
             <label class="full-field">Complaint description<textarea name="description" rows="4" placeholder="Describe the issue. You can write in English or provide a short summary of what is said in the recording..."></textarea></label>
             <label class="upload-box" for="media-file"><span class="upload-symbol">↑</span><span><strong>Attach photo, video or audio</strong><small>JPG, PNG, WEBP, MP4, MOV, AVI, MKV, MP3, WAV, M4A, AAC or OGG · Up to 5 files, combined limit <span id="max-upload">25</span> MB</small><small class="file-selected">Choose one or more files. Preview and remove them before submitting.</small></span><input id="media-file" type="file" name="files" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/mp4,audio/ogg,.jpg,.jpeg,.png,.webp,.mp4,.mov,.avi,.mkv,.mp3,.wav,.m4a,.aac,.ogg" /></label>
             <div id="attachment-list" class="attachment-list hidden" aria-live="polite"></div>
+            <div id="offline-emergency-inline" class="review-warning hidden" role="alert"></div>
             <div id="ai-preview" class="ai-preview hidden" aria-live="polite"></div>
-            <div class="form-foot"><span>AI output is a recommendation and may require staff verification.</span><div class="form-actions"><button class="update-btn" type="button" id="analyze-btn">Review AI details</button><button class="btn btn-primary" type="submit" id="submit-btn">Submit complaint <span>→</span></button></div></div>
+            <div class="form-foot"><span>AI output is a recommendation and may require staff verification.</span><div class="form-actions"><button class="update-btn" type="button" id="save-draft-btn">Save draft locally</button><button class="update-btn" type="button" id="analyze-btn">Review AI details</button><button class="btn btn-primary" type="submit" id="submit-btn">Submit complaint <span>→</span></button></div></div>
             <div id="submit-message" class="message hidden" role="status"></div>
           </form>
           <aside class="side-column">
@@ -85,6 +88,20 @@
           </aside>
         </div>
         <div id="result-card" class="card result-card hidden"></div>
+        <div id="offline-queue-card" class="card offline-queue-card hidden" aria-live="polite">
+          <div class="offline-queue-head">
+            <div>
+              <strong>Offline complaint queue (stored on this device)</strong>
+              <small id="offline-queue-note">Drafts stored here remain local on this device and have NOT reached railway staff until status becomes Submitted.</small>
+            </div>
+            <div class="form-actions">
+              <button type="button" class="btn btn-primary" id="sync-queue-btn">Sync queued now</button>
+              <button type="button" class="attachment-remove" id="clear-queue-btn">Delete all drafts</button>
+            </div>
+          </div>
+          <p id="offline-queue-message" class="micro-copy"></p>
+          <div id="offline-queue-list" class="offline-queue-list"></div>
+        </div>
         <div class="card tracking-card hidden" id="passenger-tracking-card">
           <div><strong>Track a complaint</strong><small>Enter the complaint ID from your acknowledgment to view its latest status and leave feedback.</small></div>
           <form id="track-form" class="track-form"><input id="track-id" placeholder="e.g. RM-20261109-ABC123" required /><button class="btn btn-primary" type="submit">Track complaint</button></form>
@@ -165,6 +182,7 @@
       <a id="evidence-dialog-download" class="update-btn" download>Download file</a>
     </div>
   </dialog>
+  <script src="/static/offline-queue.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

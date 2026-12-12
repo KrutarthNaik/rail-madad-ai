@@ -13,11 +13,12 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy import case, or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_sla_schema, migrate_verified_resolution_schema
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_offline_idempotency_schema, migrate_sla_schema, migrate_verified_resolution_schema
 from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, MaintenanceRecommendationAction, PassengerUser, SLAPolicy, StaffUser
 from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, MaintenanceActionIn, MaintenanceActionOut, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
@@ -91,6 +92,7 @@ async def lifespan(app: FastAPI):
     migrate_incident_grouping_schema()
     migrate_verified_resolution_schema()
     migrate_maintenance_schema()
+    migrate_offline_idempotency_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -397,6 +399,7 @@ async def preview_complaint_analysis(
 @app.post("/api/complaints", response_model=ComplaintOut)
 async def create_complaint(
     request: Request,
+    response: Response,
     passenger_name: str | None = Form(default=None),
     passenger_contact: str | None = Form(default=None),
     train_number: str | None = Form(default=None),
@@ -407,12 +410,41 @@ async def create_complaint(
     journey_from: str | None = Form(default=None),
     journey_to: str | None = Form(default=None),
     description: str | None = Form(default=None),
+    idempotency_key: str | None = Form(default=None),
+    expected_passenger_email: str | None = Form(default=None),
     file: UploadFile | None = File(default=None),
     files: list[UploadFile] | None = File(default=None),
     db: Session = Depends(get_db),
 ):
     passenger = require_passenger(request, db)
     enforce_rate_limit(request, "complaint_submit", 20)
+
+    header_key = (request.headers.get("idempotency-key") or "").strip()
+    form_key = (idempotency_key or "").strip()
+    if header_key and form_key and header_key != form_key:
+        raise HTTPException(422, "Conflicting idempotency key values.")
+    clean_key = header_key or form_key or None
+    if clean_key is not None and not re.fullmatch(r"[A-Za-z0-9._:-]{8,80}", clean_key):
+        raise HTTPException(422, "Idempotency key must be 8 to 80 URL-safe characters.")
+
+    header_email = (request.headers.get("x-expected-passenger-email") or "").strip().lower()
+    form_email = (expected_passenger_email or "").strip().lower()
+    if header_email and form_email and header_email != form_email:
+        raise HTTPException(422, "Conflicting expected passenger email values.")
+    expected_email = header_email or form_email or None
+    if expected_email and expected_email != passenger.email.strip().lower():
+        raise HTTPException(
+            409,
+            "This queued complaint belongs to a different passenger account. Sign in with the original account to submit.",
+        )
+
+    if clean_key:
+        existing = db.query(Complaint).filter(Complaint.idempotency_key == clean_key).first()
+        if existing is not None:
+            if existing.passenger_user_id != passenger.id:
+                raise HTTPException(409, "This idempotency key belongs to a different passenger account.")
+            response.headers["X-Idempotency-Replayed"] = "true"
+            return _serialize_complaint_out(existing, db=db, include_staff_group_details=False)
     uploads = [item for item in (files or []) if item.filename]
     if file and file.filename:
         uploads.append(file)
@@ -514,6 +546,7 @@ async def create_complaint(
 
     complaint = Complaint(
         complaint_id=complaint_id,
+        idempotency_key=clean_key,
         passenger_user_id=passenger.id,
         passenger_name=passenger_name or passenger.email,
         passenger_contact=passenger_contact,
@@ -588,6 +621,19 @@ async def create_complaint(
         detect_and_store_duplicate_suggestions(db, complaint, now=now)
         db.commit()
         invalidate_estimation_cache()
+    except IntegrityError as exc:
+        db.rollback()
+        if not settings.vercel_deployment:
+            for path in saved_paths:
+                path.unlink(missing_ok=True)
+        if clean_key:
+            existing = db.query(Complaint).filter(Complaint.idempotency_key == clean_key).first()
+            if existing is not None:
+                if existing.passenger_user_id != passenger.id:
+                    raise HTTPException(409, "This idempotency key belongs to a different passenger account.") from exc
+                response.headers["X-Idempotency-Replayed"] = "true"
+                return _serialize_complaint_out(existing, db=db, include_staff_group_details=False)
+        raise HTTPException(500, "The complaint could not be saved. Please retry your submission.") from exc
     except Exception as exc:
         db.rollback()
         if not settings.vercel_deployment:

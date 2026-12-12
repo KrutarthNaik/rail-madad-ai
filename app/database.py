@@ -216,3 +216,15 @@ def migrate_maintenance_schema() -> None:
     from app.models import MaintenanceRecommendationAction
 
     MaintenanceRecommendationAction.__table__.create(bind=engine, checkfirst=True)
+
+
+def migrate_offline_idempotency_schema() -> None:
+    """Add idempotency_key column and unique index without touching existing complaint rows."""
+    inspector = inspect(engine)
+    complaint_columns = {column["name"] for column in inspector.get_columns("complaints")}
+    with engine.begin() as connection:
+        if "idempotency_key" not in complaint_columns:
+            connection.execute(text("ALTER TABLE complaints ADD COLUMN idempotency_key VARCHAR(80)"))
+        indexes = {index["name"] for index in inspect(connection).get_indexes("complaints")}
+        if "ux_complaints_idempotency_key" not in indexes and "ix_complaints_idempotency_key" not in indexes:
+            connection.execute(text("CREATE UNIQUE INDEX ux_complaints_idempotency_key ON complaints (idempotency_key)"))

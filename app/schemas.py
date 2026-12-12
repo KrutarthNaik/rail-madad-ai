@@ -86,6 +86,7 @@ class ComplaintOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     complaint_id: str
+    idempotency_key: str | None = None
     attachments: list[ComplaintAttachmentOut] = Field(default_factory=list)
     passenger_name: str | None
     train_number: str | None

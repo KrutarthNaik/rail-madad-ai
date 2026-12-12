@@ -14,6 +14,7 @@ class Complaint(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     complaint_id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(80), nullable=True, unique=True, index=True)
     passenger_user_id: Mapped[int | None] = mapped_column(ForeignKey("passenger_users.id"), nullable=True, index=True)
     passenger_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     passenger_contact: Mapped[str | None] = mapped_column(String(40), nullable=True)
