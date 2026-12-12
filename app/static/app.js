@@ -688,6 +688,135 @@ async function syncOfflineQueue({ auto = false, targetKey = null, claimUnassigne
   }
 }
 
+let authMode = 'login';
+let authRole = 'passenger';
+let passengerAuthConfigured = true;
+let passengerLoginInProgress = false;
+let passengerRegisterInProgress = false;
+
+function showAuthAlert(el, message, tone = 'error') {
+  if (!el) return;
+  el.textContent = message || '';
+  el.className = message ? `auth-alert ${tone}` : 'auth-alert hidden';
+}
+
+function setFieldError(inputId, msg) {
+  const input = document.getElementById(inputId);
+  const errEl = document.getElementById(`${inputId}-error`);
+  if (input) {
+    if (msg) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+  }
+  if (errEl) errEl.textContent = msg || '';
+}
+
+function clearFormErrors(form) {
+  if (!form) return;
+  form.querySelectorAll('.auth-input').forEach((el) => {
+    el.removeAttribute('aria-invalid');
+    const err = document.getElementById(`${el.id}-error`);
+    if (err) err.textContent = '';
+  });
+}
+
+function setAuthButtonLoading(button, loading, idleText, loadingText) {
+  if (!button) return;
+  button.classList.toggle('is-loading', loading);
+  button.disabled = loading;
+  const label = button.querySelector('.auth-btn-label');
+  if (label) label.textContent = loading ? loadingText : idleText;
+  else button.textContent = loading ? loadingText : idleText;
+}
+
+function updateWorkspaceVisibility() {
+  const activeSession = passengerSignedIn || Boolean(staffRole) || offlineModeActive;
+  $('#auth-shell')?.classList.toggle('hidden', activeSession);
+  $('#app-workspace')?.classList.toggle('hidden', !activeSession);
+  const offNotice = $('#auth-offline-notice');
+  if (offNotice) {
+    offNotice.classList.toggle('hidden', navigator.onLine);
+  }
+}
+
+function setAuthRole(role) {
+  authRole = role === 'staff' ? 'staff' : 'passenger';
+  const isStaff = authRole === 'staff';
+  $('#auth-role-passenger')?.setAttribute('aria-selected', isStaff ? 'false' : 'true');
+  $('#auth-role-staff')?.setAttribute('aria-selected', isStaff ? 'true' : 'false');
+  $('#passenger-login')?.classList.toggle('hidden', isStaff);
+  $('#staff-login')?.classList.toggle('hidden', !isStaff);
+  $('#auth-register-prompt')?.classList.toggle('hidden', isStaff);
+  showAuthAlert($('#auth-login-alert'), '');
+  clearFormErrors($('#passenger-login'));
+  clearFormErrors($('#staff-login'));
+  if (isStaff && !staffAuthConfigured) {
+    showAuthAlert($('#auth-login-alert'), 'Staff sign-in is unavailable. Configure SESSION_SECRET and an enabled staff account, then restart the server.');
+  } else if (!isStaff && !passengerAuthConfigured) {
+    showAuthAlert($('#auth-login-alert'), 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.');
+  }
+  updateStaffLoginButton();
+}
+
+function setAuthMode(mode) {
+  authMode = mode === 'register' ? 'register' : 'login';
+  const isRegister = authMode === 'register';
+  $('#auth-view-login')?.classList.toggle('hidden', isRegister);
+  $('#auth-view-register')?.classList.toggle('hidden', !isRegister);
+  showAuthAlert($('#auth-login-alert'), '');
+  showAuthAlert($('#auth-register-alert'), '');
+  clearFormErrors($('#passenger-login'));
+  clearFormErrors($('#staff-login'));
+  clearFormErrors($('#passenger-register'));
+  if (isRegister) {
+    if (!passengerAuthConfigured) {
+      showAuthAlert($('#auth-register-alert'), 'Registration is unavailable until SESSION_SECRET is configured.');
+    }
+    $('#passenger-register-email')?.focus();
+  } else {
+    setAuthRole(authRole);
+    (authRole === 'staff' ? $('#staff-login-username') : $('#passenger-login-email'))?.focus();
+  }
+}
+
+document.querySelectorAll('[data-toggle-password]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const target = document.getElementById(btn.dataset.togglePassword);
+    if (!target) return;
+    const reveal = target.type === 'password';
+    target.type = reveal ? 'text' : 'password';
+    btn.setAttribute('aria-pressed', reveal ? 'true' : 'false');
+    btn.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+    btn.textContent = reveal ? 'Hide' : 'Show';
+  });
+});
+
+document.querySelectorAll('.auth-input').forEach((input) => {
+  input.addEventListener('input', () => setFieldError(input.id, ''));
+});
+
+$('#auth-role-passenger')?.addEventListener('click', () => setAuthRole('passenger'));
+$('#auth-role-staff')?.addEventListener('click', () => setAuthRole('staff'));
+document.querySelector('.auth-role-tabs')?.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault();
+    const next = authRole === 'passenger' ? 'staff' : 'passenger';
+    setAuthRole(next);
+    (next === 'staff' ? $('#auth-role-staff') : $('#auth-role-passenger'))?.focus();
+  }
+});
+$('#switch-to-register')?.addEventListener('click', () => setAuthMode('register'));
+$('#switch-to-login')?.addEventListener('click', () => setAuthMode('login'));
+$('#auth-offline-draft-btn')?.addEventListener('click', async () => {
+  offlineModeActive = true;
+  const cachedMeta = window.RailMadadOffline ? window.RailMadadOffline.getOfflineMeta() : {};
+  currentPassengerEmail = cachedMeta.ownerEmail || '';
+  setStaffView(false);
+  setPassengerView(false);
+  await restoreWorkingDraftIfAvailable();
+  await refreshOfflineQueuePanel();
+  updateOfflineBanner();
+});
+
 function setPassengerView(signedIn, email = '') {
   passengerSignedIn = signedIn;
   if (signedIn && email) {
@@ -698,10 +827,10 @@ function setPassengerView(signedIn, email = '') {
     currentPassengerEmail = '';
   }
   const showComplaintForm = signedIn || offlineModeActive;
-  $('#passenger-auth-forms').classList.toggle('hidden', signedIn);
-  $('#passenger-logout').classList.toggle('hidden', !signedIn);
-  $('#passenger-complaint-area').classList.toggle('hidden', !showComplaintForm);
-  $('#passenger-tracking-card').classList.toggle('hidden', !signedIn);
+  $('#passenger-auth')?.classList.toggle('hidden', !showComplaintForm);
+  $('#passenger-logout')?.classList.toggle('hidden', !signedIn);
+  $('#passenger-complaint-area')?.classList.toggle('hidden', !showComplaintForm);
+  $('#passenger-tracking-card')?.classList.toggle('hidden', !signedIn);
   if (!signedIn && !offlineModeActive) {
     editingQueueKey = null;
     selectedAttachments = [];
@@ -721,16 +850,19 @@ function setPassengerView(signedIn, email = '') {
         ? `Offline draft mode${currentPassengerEmail ? ` (${currentPassengerEmail})` : ''}. Drafts saved now will sync once online and authenticated.`
         : 'Sign in or register to submit and track your complaints.');
   updateOfflineBanner();
+  updateWorkspaceVisibility();
 }
 
 async function passengerAuth(form, endpoint) {
   const values = new FormData(form);
-  const identity = await api(endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({email:values.get('email'), password:values.get('password')})});
+  const identity = await api(endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({email:String(values.get('email') || '').trim(), password:values.get('password')})});
   form.reset();
+  clearFormErrors(form);
   staffRole = '';
   offlineModeActive = false;
   setStaffView(false);
   setPassengerView(true, identity.email);
+  window.location.hash = 'submit';
   startNotificationPolling();
   await restoreWorkingDraftIfAvailable();
   await syncOfflineQueue({ auto: true });
@@ -738,14 +870,70 @@ async function passengerAuth(form, endpoint) {
 
 $('#passenger-login').addEventListener('submit', async event => {
   event.preventDefault();
-  try { await passengerAuth(event.currentTarget, '/api/passenger/login'); }
-  catch (error) { $('#passenger-auth-message').textContent = error.message; }
+  if (passengerLoginInProgress) return;
+  const form = event.currentTarget;
+  const email = form.elements.email.value.trim();
+  const password = form.elements.password.value;
+  clearFormErrors(form);
+  showAuthAlert($('#auth-login-alert'), '');
+  let valid = true;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    setFieldError('passenger-login-email', 'Enter a valid email address.');
+    valid = false;
+  }
+  if (!password) {
+    setFieldError('passenger-login-password', 'Enter your password.');
+    valid = false;
+  }
+  if (!valid) {
+    form.querySelector('[aria-invalid="true"]')?.focus();
+    return;
+  }
+  const btn = $('#passenger-login-submit');
+  passengerLoginInProgress = true;
+  setAuthButtonLoading(btn, true, 'Sign in', 'Signing in…');
+  try {
+    await passengerAuth(form, '/api/passenger/login');
+  } catch (error) {
+    showAuthAlert($('#auth-login-alert'), error.message);
+  } finally {
+    passengerLoginInProgress = false;
+    setAuthButtonLoading(btn, false, 'Sign in', 'Signing in…');
+  }
 });
 
 $('#passenger-register').addEventListener('submit', async event => {
   event.preventDefault();
-  try { await passengerAuth(event.currentTarget, '/api/passenger/register'); }
-  catch (error) { $('#passenger-auth-message').textContent = error.message; }
+  if (passengerRegisterInProgress) return;
+  const form = event.currentTarget;
+  const email = form.elements.email.value.trim();
+  const password = form.elements.password.value;
+  clearFormErrors(form);
+  showAuthAlert($('#auth-register-alert'), '');
+  let valid = true;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    setFieldError('passenger-register-email', 'Enter a valid email address.');
+    valid = false;
+  }
+  if (password.length < 12) {
+    setFieldError('passenger-register-password', 'Password must be at least 12 characters long.');
+    valid = false;
+  }
+  if (!valid) {
+    form.querySelector('[aria-invalid="true"]')?.focus();
+    return;
+  }
+  const btn = $('#passenger-register-submit');
+  passengerRegisterInProgress = true;
+  setAuthButtonLoading(btn, true, 'Create account', 'Creating account…');
+  try {
+    await passengerAuth(form, '/api/passenger/register');
+  } catch (error) {
+    showAuthAlert($('#auth-register-alert'), error.message);
+  } finally {
+    passengerRegisterInProgress = false;
+    setAuthButtonLoading(btn, false, 'Create account', 'Creating account…');
+  }
 });
 
 $('#passenger-logout').addEventListener('click', async () => {
@@ -755,6 +943,8 @@ $('#passenger-logout').addEventListener('click', async () => {
   window.RailMadadOffline?.clearOfflineMetaOwner();
   await window.RailMadadOffline?.clearActiveDraft().catch(() => {});
   setPassengerView(false);
+  setAuthRole('passenger');
+  setAuthMode('login');
   if (notificationTimer) clearInterval(notificationTimer);
   notificationTimer = null;
   await refreshOfflineQueuePanel('Signed out. Any remaining local drafts stay locked to their original account.');
@@ -1527,10 +1717,11 @@ $('#page-prev').addEventListener('click', () => { if (dashboardPage > 1) { dashb
 $('#page-next').addEventListener('click', () => { if (dashboardPage < dashboardPages) { dashboardPage += 1; refreshDashboard(); } });
 
 function setStaffView(signedIn, username = '') {
+  $('#staff')?.classList.toggle('hidden', !signedIn);
+  $('#submit')?.classList.toggle('hidden', signedIn);
+  $('#assistant')?.classList.toggle('hidden', signedIn);
   document.querySelectorAll('.dashboard-grid, .table-card, .recurring-card').forEach(el => el.classList.toggle('hidden', !signedIn));
-  $('#staff-logout').classList.toggle('hidden', !signedIn);
-  $('#staff-login button[type="submit"]').classList.toggle('hidden', signedIn);
-  document.querySelectorAll('#staff-login input').forEach(input => input.classList.toggle('hidden', signedIn));
+  $('#staff-logout')?.classList.toggle('hidden', !signedIn);
   $('#staff-auth-message').textContent = signedIn ? `Signed in as ${username} · ${staffRole}.` : 'Sign in to view complaints and analytics.';
   $('#staff-user-admin').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
   $('#staff-sla-admin')?.classList.toggle('hidden', !signedIn || staffRole !== 'admin');
@@ -1538,6 +1729,7 @@ function setStaffView(signedIn, username = '') {
   $('#filter-unassigned').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
   $('#filter-review-queue')?.classList.toggle('hidden', !signedIn || staffRole !== 'admin');
   $('#export-reviewed-actions')?.classList.toggle('hidden', !signedIn || staffRole !== 'admin');
+  updateWorkspaceVisibility();
 }
 
 async function loadSlaPolicy() {
@@ -1587,25 +1779,39 @@ $('#sla-run-btn')?.addEventListener('click', async () => {
 });
 
 function updateStaffLoginButton() {
-  const form = $('#staff-login');
-  const button = form.querySelector('button[type="submit"]');
-  button.disabled = staffLoginInProgress || !staffAuthConfigured || !form.elements.username.value.trim() || !form.elements.password.value;
+  const button = $('#staff-login-submit');
+  if (!button) return;
+  button.classList.toggle('is-loading', staffLoginInProgress);
+  button.disabled = staffLoginInProgress || !staffAuthConfigured;
 }
-
-$('#staff-login').querySelectorAll('input').forEach(input => input.addEventListener('input', updateStaffLoginButton));
 
 $('#staff-login').addEventListener('submit', async event => {
   event.preventDefault();
-  if (staffLoginInProgress || !event.currentTarget.reportValidity()) return;
-  const form = new FormData(event.currentTarget);
-  const message = $('#staff-auth-message');
-  const button = event.currentTarget.querySelector('button[type="submit"]');
+  if (staffLoginInProgress || !staffAuthConfigured) return;
+  const form = event.currentTarget;
+  const username = form.elements.username.value.trim();
+  const password = form.elements.password.value;
+  clearFormErrors(form);
+  showAuthAlert($('#auth-login-alert'), '');
+  let valid = true;
+  if (!username) {
+    setFieldError('staff-login-username', 'Enter your staff username or email.');
+    valid = false;
+  }
+  if (!password) {
+    setFieldError('staff-login-password', 'Enter your password.');
+    valid = false;
+  }
+  if (!valid) {
+    form.querySelector('[aria-invalid="true"]')?.focus();
+    return;
+  }
+  const button = $('#staff-login-submit');
   staffLoginInProgress = true;
-  button.textContent = 'Signing in…';
-  updateStaffLoginButton();
+  setAuthButtonLoading(button, true, 'Sign in to staff console', 'Signing in…');
   try {
-    const user = await api('/api/staff/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:form.get('username'), password:form.get('password')})});
-    event.currentTarget.reset();
+    const user = await api('/api/staff/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username, password})});
+    form.reset();
     staffRole = user.role;
     setPassengerView(false);
     setStaffView(true, user.username);
@@ -1614,19 +1820,21 @@ $('#staff-login').addEventListener('submit', async event => {
     if (staffRole === 'admin') { await loadStaffUsers(); await loadSlaPolicy(); }
     await refreshDashboard();
   } catch (error) {
-    message.textContent = error.message;
+    showAuthAlert($('#auth-login-alert'), error.message);
   } finally {
     staffLoginInProgress = false;
-    button.textContent = 'Sign in';
+    setAuthButtonLoading(button, false, 'Sign in to staff console', 'Signing in…');
     updateStaffLoginButton();
   }
 });
 
 $('#staff-logout').addEventListener('click', async () => {
-  await api('/api/auth/logout', {method:'POST'});
+  await api('/api/auth/logout', {method:'POST'}).catch(() => {});
   staffRole = '';
   setStaffView(false);
   setPassengerView(false);
+  setAuthRole('staff');
+  setAuthMode('login');
   if (notificationTimer) clearInterval(notificationTimer);
   notificationTimer = null;
 });
@@ -1695,21 +1903,21 @@ $('#chat-form').addEventListener('submit', async (event) => {
     $('#max-upload').textContent = config.max_upload_mb;
     maxAttachmentBytes = config.max_upload_mb * 1024 * 1024;
     window.RailMadadOffline?.setOfflineMeta({ maxUploadMb: config.max_upload_mb });
-    if (!config.auth_configured) {
-      $('#passenger-auth-message').textContent = 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.';
-      document.querySelectorAll('#passenger-auth-forms button').forEach(button => { button.disabled = true; });
+    passengerAuthConfigured = Boolean(config.auth_configured);
+    if (!passengerAuthConfigured) {
+      $('#passenger-login-submit').disabled = true;
+      $('#passenger-register-submit').disabled = true;
+      showAuthAlert($('#auth-login-alert'), 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.');
     }
     staffAuthConfigured = Boolean(config.staff_auth_configured);
     updateStaffLoginButton();
-    if (!staffAuthConfigured) {
-      $('#staff-auth-message').textContent = 'Staff sign-in is unavailable. Configure SESSION_SECRET and ensure an enabled staff account exists, then restart the server.';
+    if (!staffAuthConfigured && authRole === 'staff') {
+      showAuthAlert($('#auth-login-alert'), 'Staff sign-in is unavailable. Configure SESSION_SECRET and ensure an enabled staff account exists, then restart the server.');
     }
   } catch (e) {
     console.error(e);
     if (navigator.onLine) {
-      $('#staff-auth-message').textContent = `Could not check staff sign-in configuration: ${e.message}`;
-    } else {
-      $('#staff-auth-message').textContent = 'Offline mode — staff console requires server connectivity.';
+      showAuthAlert($('#auth-login-alert'), `Could not check server configuration: ${e.message}`);
     }
     updateStaffLoginButton();
   }

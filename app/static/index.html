@@ -5,9 +5,157 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Rail Madad AI | Complaint Management</title>
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/auth.css" />
 </head>
 <body>
-  <div class="shell">
+  <section id="auth-shell" class="auth-shell" aria-label="Sign in to Rail Madad AI">
+    <aside class="auth-brand-panel" aria-hidden="false">
+      <div class="auth-logo">
+        <span class="auth-logo-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="4"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="M8 21l2-4"/><path d="M16 21l-2-4"/><circle cx="8.5" cy="14" r="1"/><circle cx="15.5" cy="14" r="1"/></svg>
+        </span>
+        <span class="auth-logo-text"><strong>Rail Madad AI</strong><small>Passenger grievance &amp; support</small></span>
+      </div>
+
+      <div class="auth-brand-body">
+        <svg class="auth-illustration" viewBox="0 0 360 156" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect x="0.5" y="0.5" width="359" height="155" rx="12" fill="#1E293B" stroke="#334155"/>
+          <path d="M28 122H332" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
+          <path d="M44 134H316" stroke="#0D9488" stroke-width="2" stroke-linecap="round" stroke-opacity="0.75"/>
+          <path d="M44 58C44 49.16 51.16 42 60 42H262C276 42 292 49 304 64L323 89C327 94 328 100 326 105C324 108 320 110 315 110H60C51.16 110 44 102.84 44 94V58Z" fill="#0F172A" stroke="#475569" stroke-width="1.5"/>
+          <path d="M266 49H288C296 49 305 56 313 68L320 80H266V49Z" fill="#2563EB"/>
+          <path d="M273 55H289C295 55 301 60 307 69L310 74H273V55Z" fill="#DBEAFE"/>
+          <rect x="64" y="60" width="38" height="20" rx="4" fill="#334155"/>
+          <rect x="112" y="60" width="38" height="20" rx="4" fill="#334155"/>
+          <rect x="160" y="60" width="38" height="20" rx="4" fill="#334155"/>
+          <rect x="208" y="60" width="38" height="20" rx="4" fill="#334155"/>
+          <rect x="64" y="92" width="194" height="4" rx="2" fill="#0D9488"/>
+          <circle cx="84" cy="116" r="7" fill="#64748B"/>
+          <circle cx="144" cy="116" r="7" fill="#64748B"/>
+          <circle cx="228" cy="116" r="7" fill="#64748B"/>
+          <circle cx="288" cy="116" r="7" fill="#94A3B8"/>
+        </svg>
+        <h2 class="auth-brand-headline">Better journeys.<br>Smarter support.</h2>
+        <p class="auth-brand-copy">Report issues. Track progress. Travel with confidence.</p>
+      </div>
+
+      <span class="auth-brand-foot">Unified passenger &amp; railway staff grievance portal</span>
+    </aside>
+
+    <main class="auth-main-panel">
+      <div class="auth-mobile-header">
+        <div class="auth-logo">
+          <span class="auth-logo-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="4"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="M8 21l2-4"/><path d="M16 21l-2-4"/><circle cx="8.5" cy="14" r="1"/><circle cx="15.5" cy="14" r="1"/></svg>
+          </span>
+          <span class="auth-logo-text"><strong>Rail Madad AI</strong><small>Passenger grievance &amp; support</small></span>
+        </div>
+      </div>
+
+      <div class="auth-card">
+        <div id="auth-offline-notice" class="auth-offline-box hidden" role="status" aria-live="polite">
+          <strong>You appear to be offline</strong>
+          <span>Local drafts are saved on this device only and have not reached railway staff. Call <b>139 / 112</b> for emergencies.</span>
+          <button type="button" id="auth-offline-draft-btn" class="auth-secondary-btn">Prepare offline complaint draft</button>
+        </div>
+
+        <div id="auth-view-login">
+          <h1 class="auth-heading">Welcome back</h1>
+          <p class="auth-subtitle">Sign in to your Rail Madad AI account.</p>
+
+          <div class="auth-role-tabs" role="tablist" aria-label="Account type">
+            <button type="button" id="auth-role-passenger" class="auth-role-tab" role="tab" aria-selected="true" aria-controls="passenger-login">Passenger</button>
+            <button type="button" id="auth-role-staff" class="auth-role-tab" role="tab" aria-selected="false" aria-controls="staff-login">Staff / Admin</button>
+          </div>
+
+          <div id="auth-login-alert" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
+
+          <form id="passenger-login" class="auth-form" novalidate>
+            <div class="auth-field">
+              <label class="auth-label" for="passenger-login-email">Email address</label>
+              <input id="passenger-login-email" class="auth-input" name="email" type="email" inputmode="email" autocomplete="username" placeholder="passenger@example.com" aria-describedby="passenger-login-email-error" required />
+              <span id="passenger-login-email-error" class="auth-field-error" aria-live="polite"></span>
+            </div>
+            <div class="auth-field">
+              <label class="auth-label" for="passenger-login-password">Password</label>
+              <div class="auth-input-wrap">
+                <input id="passenger-login-password" class="auth-input has-toggle" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" aria-describedby="passenger-login-password-error" required />
+                <button type="button" class="auth-pw-toggle" data-toggle-password="passenger-login-password" aria-pressed="false" aria-label="Show password">Show</button>
+              </div>
+              <span id="passenger-login-password-error" class="auth-field-error" aria-live="polite"></span>
+            </div>
+            <button id="passenger-login-submit" class="auth-submit-btn" type="submit">
+              <span class="auth-spinner" aria-hidden="true"></span>
+              <span class="auth-btn-label">Sign in</span>
+            </button>
+          </form>
+
+          <form id="staff-login" class="auth-form hidden" novalidate>
+            <div class="auth-field">
+              <label class="auth-label" for="staff-login-username">Staff username or email</label>
+              <input id="staff-login-username" class="auth-input" name="username" type="text" autocomplete="username" maxlength="120" placeholder="Enter staff username or email" aria-describedby="staff-login-username-error" required />
+              <span id="staff-login-username-error" class="auth-field-error" aria-live="polite"></span>
+            </div>
+            <div class="auth-field">
+              <label class="auth-label" for="staff-login-password">Password</label>
+              <div class="auth-input-wrap">
+                <input id="staff-login-password" class="auth-input has-toggle" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" aria-describedby="staff-login-password-error" required />
+                <button type="button" class="auth-pw-toggle" data-toggle-password="staff-login-password" aria-pressed="false" aria-label="Show password">Show</button>
+              </div>
+              <span id="staff-login-password-error" class="auth-field-error" aria-live="polite"></span>
+            </div>
+            <button id="staff-login-submit" class="auth-submit-btn" type="submit" disabled>
+              <span class="auth-spinner" aria-hidden="true"></span>
+              <span class="auth-btn-label">Sign in to staff console</span>
+            </button>
+          </form>
+
+          <div id="auth-register-prompt" class="auth-switch-row">
+            New to Rail Madad AI? <button type="button" id="switch-to-register" class="auth-link-btn">Create passenger account</button>
+          </div>
+        </div>
+
+        <div id="auth-view-register" class="hidden">
+          <h1 class="auth-heading">Create your account</h1>
+          <p class="auth-subtitle">Register as a passenger to report and track complaints.</p>
+
+          <div id="auth-register-alert" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
+
+          <form id="passenger-register" class="auth-form" novalidate>
+            <div class="auth-field">
+              <label class="auth-label" for="passenger-register-email">Email address</label>
+              <input id="passenger-register-email" class="auth-input" name="email" type="email" inputmode="email" autocomplete="email" placeholder="passenger@example.com" aria-describedby="passenger-register-email-error" required />
+              <span id="passenger-register-email-error" class="auth-field-error" aria-live="polite"></span>
+            </div>
+            <div class="auth-field">
+              <label class="auth-label" for="passenger-register-password">Password</label>
+              <div class="auth-input-wrap">
+                <input id="passenger-register-password" class="auth-input has-toggle" name="password" type="password" autocomplete="new-password" minlength="12" placeholder="Create a password" aria-describedby="passenger-register-password-hint passenger-register-password-error" required />
+                <button type="button" class="auth-pw-toggle" data-toggle-password="passenger-register-password" aria-pressed="false" aria-label="Show password">Show</button>
+              </div>
+              <span id="passenger-register-password-hint" class="auth-field-hint">Use at least 12 characters.</span>
+              <span id="passenger-register-password-error" class="auth-field-error" aria-live="polite"></span>
+            </div>
+            <button id="passenger-register-submit" class="auth-submit-btn" type="submit">
+              <span class="auth-spinner" aria-hidden="true"></span>
+              <span class="auth-btn-label">Create account</span>
+            </button>
+          </form>
+
+          <div class="auth-switch-row">
+            Already have an account? <button type="button" id="switch-to-login" class="auth-link-btn">Sign in</button>
+          </div>
+        </div>
+
+        <div class="auth-card-footer">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Session-protected access · Rail Madad AI prototype</span>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <div class="shell hidden" id="app-workspace">
     <header class="topbar">
       <a class="brand" href="#top"><span class="brand-mark">RM</span><span><strong>Rail Madad AI</strong><small>Intelligent grievance management</small></span></a>
       <nav><a href="#submit">Submit a complaint</a><a href="#staff">Staff dashboard</a><a href="#assistant">AI assistant</a></nav>
@@ -49,11 +197,7 @@
         <div class="section-heading"><div><span class="eyebrow">01 / PASSENGER PORTAL</span><h2>Tell us what happened.</h2><p>Share the issue in the format that is easiest for you.</p></div><span class="section-index">01</span></div>
         <div id="offline-banner" class="offline-banner hidden" role="status" aria-live="polite"></div>
         <div class="card passenger-auth" id="passenger-auth">
-          <strong>Passenger account</strong><span id="passenger-auth-message" class="micro-copy">Sign in or register to submit and track your complaints.</span>
-          <div id="passenger-auth-forms" class="passenger-auth-forms">
-            <form id="passenger-login" class="passenger-auth-form"><b>Sign in</b><input name="email" type="email" autocomplete="username" placeholder="Email address" required/><input name="password" type="password" autocomplete="current-password" placeholder="Password" required/><button class="btn btn-primary" type="submit">Sign in</button></form>
-            <form id="passenger-register" class="passenger-auth-form"><b>Create account</b><input name="email" type="email" autocomplete="email" placeholder="Email address" required/><input name="password" type="password" autocomplete="new-password" placeholder="Password (12+ characters)" minlength="12" required/><button class="update-btn" type="submit">Register</button></form>
-          </div>
+          <strong>Passenger session</strong><span id="passenger-auth-message" class="micro-copy">Signed in to submit and track complaints.</span>
           <button id="passenger-logout" class="update-btn hidden" type="button">Sign out</button>
         </div>
         <div class="form-layout hidden" id="passenger-complaint-area">
@@ -117,10 +261,10 @@
 
       <section class="section staff-section" id="staff">
         <div class="section-heading"><div><span class="eyebrow">03 / RAILWAY STAFF CONSOLE</span><h2>Complaint overview.</h2><p>Review AI suggestions, prioritise work and update resolution status.</p></div><span class="section-index">03</span></div>
-        <form id="staff-login" class="card staff-login">
-          <strong>Staff sign in</strong><span id="staff-auth-message" class="micro-copy">Sign in to view complaints and analytics.</span>
-          <div class="staff-login-fields"><input name="username" autocomplete="username" maxlength="120" placeholder="Staff username or configured email" required/><input name="password" type="password" autocomplete="current-password" placeholder="Password" required/><button class="btn btn-primary" type="submit" disabled>Sign in</button><button class="update-btn hidden" id="staff-logout" type="button">Sign out</button></div>
-        </form>
+        <div id="staff-login-bar" class="card staff-login">
+          <strong>Staff session</strong><span id="staff-auth-message" class="micro-copy">Signed in to manage complaints and analytics.</span>
+          <div class="staff-login-fields"><button class="update-btn hidden" id="staff-logout" type="button">Sign out</button></div>
+        </div>
         <div id="staff-notification-panel" class="card notification-panel hidden" aria-live="polite"></div>
         <section id="staff-user-admin" class="card user-admin hidden">
           <div><strong>Staff accounts</strong><small>Create accounts and change roles or access.</small></div>
