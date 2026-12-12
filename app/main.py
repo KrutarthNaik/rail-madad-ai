@@ -1,25 +1,29 @@
 from contextlib import asynccontextmanager
+import csv
 from datetime import date, datetime, timedelta, timezone
+import io
 from pathlib import Path
+import re
 from uuid import uuid4
 import json
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_journey_schema
-from app.models import AuditLog, Complaint, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, StaffUser
-from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_journey_schema
+from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, StaffUser
+from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
+from app.services.classifier import CATEGORY_RULES
 from app.services.routing import ROUTING_CONTACTS, route_complaint
 from app.services.assignment import choose_staff
 from app.services.notifications import add_notification, notify_staff_of_escalation
@@ -53,6 +57,8 @@ STATUS_PROGRESS = {
     "Submitted": 10, "Assigned": 25, "Under Review": 35,
     "Escalated": 50, "In Progress": 65, "Resolved": 90, "Closed": 100,
 }
+ALLOWED_CATEGORIES = set(CATEGORY_RULES.keys()) | {"Other"}
+SEVERITY_PRIORITY = {"Critical": 100, "High": 80, "Medium": 50, "Low": 20}
 
 
 @asynccontextmanager
@@ -62,6 +68,7 @@ async def lifespan(app: FastAPI):
     migrate_journey_schema()
     migrate_assignment_schema()
     migrate_ai_prediction_schema()
+    migrate_hitl_correction_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -506,6 +513,10 @@ async def create_complaint(
         severity=classification.severity,
         priority_score=classification.priority_score,
         department=routing["department"],
+        ai_predicted_category=classification.category,
+        ai_predicted_subcategory=classification.subcategory,
+        ai_predicted_severity=classification.severity,
+        ai_predicted_department=routing["department"],
         ai_confidence=classification.confidence,
         ai_evidence_sources=json.dumps(result["evidence_sources"]),
         ai_confidence_info=json.dumps(result["confidence_info"], ensure_ascii=False),
@@ -592,7 +603,30 @@ def _serialize_complaint_out(complaint: Complaint) -> ComplaintOut:
     out = ComplaintOut.model_validate(complaint)
     if not out.attachments and complaint.media_path:
         out.attachments = _serialize_complaint_attachments(complaint)
+    if out.ai_predicted_category is None:
+        out.ai_predicted_category = complaint.category
+    if out.ai_predicted_subcategory is None:
+        out.ai_predicted_subcategory = complaint.subcategory
+    if out.ai_predicted_severity is None:
+        out.ai_predicted_severity = complaint.severity
+    if out.ai_predicted_department is None:
+        out.ai_predicted_department = complaint.department
     return out
+
+
+def _redact_pii(text: str | None) -> str:
+    value = re.sub(r"\s+", " ", (text or "")).strip()
+    if not value:
+        return ""
+    value = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[REDACTED_EMAIL]", value)
+    value = re.sub(r"\b(?:\+?\d[\d\s-]{8,13}\d)\b", "[REDACTED_NUMBER]", value)
+    return value
+
+
+def _csv_safe(value: Any) -> Any:
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 @app.get("/api/complaints")
@@ -606,6 +640,7 @@ def list_complaints(
     from_date: date | None = None,
     to_date: date | None = None,
     unassigned: bool = False,
+    review_queue: str | None = Query(default=None),
     paginated: bool = False,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
@@ -648,6 +683,20 @@ def list_complaints(
         if identity_type != "staff" or identity.role != "admin":
             raise HTTPException(403, detail="Only administrators can view the unassigned queue")
         query = query.filter(Complaint.assigned_to.is_(None))
+    if review_queue:
+        if identity_type != "staff" or identity.role != "admin":
+            raise HTTPException(403, detail="Only administrators can access the AI review queue")
+        low_conf_filter = Complaint.human_reviewed.is_(False) & (
+            Complaint.manual_review_required.is_(True) | (Complaint.ai_confidence < settings.ai_review_threshold)
+        )
+        if review_queue == "low_confidence":
+            query = query.filter(low_conf_filter)
+        elif review_queue == "corrected":
+            query = query.filter(Complaint.ai_corrected.is_(True))
+        elif review_queue == "all":
+            query = query.filter(or_(low_conf_filter, Complaint.ai_corrected.is_(True)))
+        else:
+            raise HTTPException(422, detail="review_queue must be one of: all, low_confidence, corrected")
     query = query.order_by(Complaint.priority_score.desc(), Complaint.created_at.desc())
     if paginated:
         total = query.order_by(None).count()
@@ -845,6 +894,236 @@ def assignment_history(complaint_id: str, request: Request, db: Session = Depend
     return db.query(ComplaintAssignmentHistory).filter(ComplaintAssignmentHistory.complaint_pk == complaint.id).order_by(ComplaintAssignmentHistory.created_at.asc()).all()
 
 
+@app.patch("/api/complaints/{complaint_id}/correction", response_model=ComplaintOut)
+def correct_ai_prediction(complaint_id: str, payload: AICorrectionIn, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin", "staff")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if actor.role == "staff" and complaint.assigned_to != actor.username:
+        raise HTTPException(403, "Staff can correct only complaints assigned to their account")
+    if complaint.status == "Closed":
+        raise HTTPException(409, "Closed complaints cannot be modified.")
+
+    category = payload.category.strip()
+    subcategory = payload.subcategory.strip()
+    severity = payload.severity.strip()
+    department = payload.department.strip()
+    reason = payload.reason.strip()
+    if category not in ALLOWED_CATEGORIES:
+        raise HTTPException(422, f"Category must be one of: {', '.join(sorted(ALLOWED_CATEGORIES))}")
+    if len(subcategory) < 2 or len(subcategory) > 100:
+        raise HTTPException(422, "Subcategory must be between 2 and 100 characters.")
+    if severity not in SEVERITY_PRIORITY:
+        raise HTTPException(422, "Severity must be one of: Critical, High, Medium, Low.")
+    if department not in ROUTING_CONTACTS:
+        raise HTTPException(422, "Selected department is not a recognized routing department.")
+    if len(reason) < 5 or len(reason) > 500:
+        raise HTTPException(422, "Correction reason must be between 5 and 500 characters.")
+
+    if complaint.ai_predicted_category is None:
+        complaint.ai_predicted_category = complaint.category
+        complaint.ai_predicted_subcategory = complaint.subcategory
+        complaint.ai_predicted_severity = complaint.severity
+        complaint.ai_predicted_department = complaint.department
+
+    was_critical = (complaint.severity == "Critical") or (complaint.ai_predicted_severity == "Critical")
+    if was_critical and severity != "Critical":
+        if actor.role != "admin":
+            raise HTTPException(403, "Only administrators can downgrade a Critical complaint after safety verification.")
+        if not payload.confirm_critical_downgrade:
+            raise HTTPException(409, "Critical complaints cannot be downgraded without explicit safety verification confirmation (confirm_critical_downgrade=true).")
+
+    prev_cat = complaint.category
+    prev_sub = complaint.subcategory
+    prev_sev = complaint.severity
+    prev_dept = complaint.department
+    prev_assignee = complaint.assigned_to
+
+    complaint.category = category
+    complaint.subcategory = subcategory
+    complaint.severity = severity
+    complaint.priority_score = SEVERITY_PRIORITY[severity]
+    complaint.department = department
+
+    if department != prev_dept and complaint.status not in ("Resolved", "Closed"):
+        still_eligible = False
+        if prev_assignee:
+            still_eligible = db.query(StaffUser).filter(
+                StaffUser.username == prev_assignee,
+                StaffUser.role == "staff",
+                StaffUser.enabled.is_(True),
+                StaffUser.available.is_(True),
+                StaffUser.department == department,
+            ).first() is not None
+        if not still_eligible:
+            new_staff = choose_staff(db, department)
+            new_assignee = new_staff.username if new_staff else None
+            if new_assignee != prev_assignee:
+                complaint.assigned_to = new_assignee
+                db.add(ComplaintAssignmentHistory(
+                    complaint_pk=complaint.id,
+                    from_username=prev_assignee,
+                    to_username=new_assignee,
+                    department=department,
+                    actor_username=actor.username,
+                    action="reassigned" if prev_assignee else "assigned",
+                ))
+                if new_assignee is not None:
+                    add_notification(
+                        db,
+                        complaint,
+                        "assigned",
+                        "Complaint reassigned",
+                        f"Complaint {complaint.complaint_id} was routed to {department} and assigned to {new_assignee}.",
+                        passenger=True,
+                        staff_username=new_assignee,
+                    )
+
+    now = datetime.now(timezone.utc)
+    complaint.human_reviewed = True
+    complaint.manual_review_required = False
+    complaint.ai_corrected = (
+        category,
+        subcategory,
+        severity,
+        department,
+    ) != (
+        complaint.ai_predicted_category,
+        complaint.ai_predicted_subcategory,
+        complaint.ai_predicted_severity,
+        complaint.ai_predicted_department,
+    )
+    complaint.corrected_by = actor.username
+    complaint.corrected_at = now
+    complaint.correction_reason = reason
+    complaint.updated_at = now
+
+    db.add(ComplaintAICorrection(
+        complaint_pk=complaint.id,
+        original_category=complaint.ai_predicted_category,
+        original_subcategory=complaint.ai_predicted_subcategory,
+        original_severity=complaint.ai_predicted_severity,
+        original_department=complaint.ai_predicted_department,
+        previous_category=prev_cat,
+        previous_subcategory=prev_sub,
+        previous_severity=prev_sev,
+        previous_department=prev_dept,
+        corrected_category=category,
+        corrected_subcategory=subcategory,
+        corrected_severity=severity,
+        corrected_department=department,
+        reason=reason,
+        reviewer_username=actor.username,
+        reviewer_role=actor.role,
+        created_at=now,
+    ))
+    db.add(AuditLog(
+        actor=actor.username,
+        action="complaint_ai_corrected",
+        complaint_id=complaint.complaint_id,
+        details=json.dumps({
+            "from": {"category": prev_cat, "subcategory": prev_sub, "severity": prev_sev, "department": prev_dept},
+            "to": {"category": category, "subcategory": subcategory, "severity": severity, "department": department},
+            "reason": reason,
+            "assigned_to": complaint.assigned_to,
+            "critical_downgrade_confirmed": bool(was_critical and severity != "Critical"),
+        }),
+    ))
+    db.commit()
+    db.refresh(complaint)
+    return _serialize_complaint_out(complaint)
+
+
+@app.get("/api/complaints/{complaint_id}/corrections", response_model=list[ComplaintAICorrectionOut])
+def correction_history(complaint_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin", "staff", "viewer")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if actor.role == "staff" and complaint.assigned_to != actor.username:
+        raise HTTPException(404, "Complaint not found")
+    return db.query(ComplaintAICorrection).filter(
+        ComplaintAICorrection.complaint_pk == complaint.id
+    ).order_by(ComplaintAICorrection.created_at.asc(), ComplaintAICorrection.id.asc()).all()
+
+
+@app.get("/api/admin/reviewed-export")
+def export_reviewed_data(
+    request: Request,
+    format: str = Query(default="json"),
+    db: Session = Depends(get_db),
+):
+    actor = require_roles(request, db, "admin")
+    fmt = format.strip().lower()
+    if fmt not in {"json", "csv"}:
+        raise HTTPException(422, "format must be json or csv")
+
+    complaints = db.query(Complaint).filter(
+        or_(Complaint.human_reviewed.is_(True), Complaint.ai_corrected.is_(True))
+    ).order_by(Complaint.id.asc()).all()
+
+    rows = []
+    for item in complaints:
+        rows.append({
+            "complaint_id": item.complaint_id,
+            "media_type": item.media_type,
+            "complaint_text_redacted": _redact_pii(item.description),
+            "ai_predicted_category": item.ai_predicted_category or item.category,
+            "ai_predicted_subcategory": item.ai_predicted_subcategory or item.subcategory,
+            "ai_predicted_severity": item.ai_predicted_severity or item.severity,
+            "ai_predicted_department": item.ai_predicted_department or item.department,
+            "ai_confidence": item.ai_confidence,
+            "ai_method": item.ai_method,
+            "reviewed_category": item.category,
+            "reviewed_subcategory": item.subcategory,
+            "reviewed_severity": item.severity,
+            "reviewed_department": item.department,
+            "ai_corrected": bool(item.ai_corrected),
+            "correction_reason": item.correction_reason or "",
+            "reviewed_by": item.corrected_by or "",
+            "reviewed_at": item.corrected_at.isoformat() if item.corrected_at else "",
+            "status": item.status,
+        })
+
+    db.add(AuditLog(
+        actor=actor.username,
+        action="reviewed_data_exported",
+        details=json.dumps({"format": fmt, "count": len(rows)}),
+    ))
+    db.commit()
+
+    if fmt == "csv":
+        fieldnames = [
+            "complaint_id", "media_type", "complaint_text_redacted",
+            "ai_predicted_category", "ai_predicted_subcategory", "ai_predicted_severity", "ai_predicted_department",
+            "ai_confidence", "ai_method",
+            "reviewed_category", "reviewed_subcategory", "reviewed_severity", "reviewed_department",
+            "ai_corrected", "correction_reason", "reviewed_by", "reviewed_at", "status",
+        ]
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: _csv_safe(v) for k, v in row.items()})
+        return Response(
+            content=buffer.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="rail_madad_reviewed_data.csv"'},
+        )
+
+    return JSONResponse(
+        content={
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "count": len(rows),
+            "pii_excluded": True,
+            "media_excluded": True,
+            "items": rows,
+        },
+        headers={"Content-Disposition": 'attachment; filename="rail_madad_reviewed_data.json"'},
+    )
+
+
 @app.get("/api/notifications", response_model=list[InAppNotificationOut])
 def list_notifications(request: Request, unread_only: bool = False, limit: int = 50, db: Session = Depends(get_db)):
     identity_type, identity = current_identity(request, db)
@@ -913,6 +1192,7 @@ def public_config(db: Session = Depends(get_db)):
         "auth_configured": staff_auth_configured(),
         "staff_auth_configured": bool(staff_auth_configured() and db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count()),
         "supported_formats": list(ALLOWED_EXTENSIONS.keys()),
+        "categories": sorted(ALLOWED_CATEGORIES, key=lambda c: (c == "Other", c)),
         "departments": list(ROUTING_CONTACTS),
         "optional_capabilities": {
             "clip_image_model_enabled": settings.enable_clip,

@@ -36,6 +36,10 @@ class Complaint(Base):
     severity: Mapped[str] = mapped_column(String(20), default="Medium")
     priority_score: Mapped[int] = mapped_column(Integer, default=50)
     department: Mapped[str] = mapped_column(String(100), default="General Helpdesk")
+    ai_predicted_category: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    ai_predicted_subcategory: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    ai_predicted_severity: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    ai_predicted_department: Mapped[str | None] = mapped_column(String(100), nullable=True)
     ai_confidence: Mapped[float] = mapped_column(Float, default=0.0)
     ai_evidence_sources: Mapped[str] = mapped_column(Text, default="[]")
     ai_confidence_info: Mapped[str] = mapped_column(Text, default="{}")
@@ -47,9 +51,36 @@ class Complaint(Base):
     passenger_feedback: Mapped[str | None] = mapped_column(Text, nullable=True)
     feedback_sentiment: Mapped[str | None] = mapped_column(String(20), nullable=True)
     human_reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_corrected: Mapped[bool] = mapped_column(Boolean, default=False)
+    corrected_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    corrected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    correction_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
     attachments: Mapped[list["ComplaintAttachment"]] = relationship(back_populates="complaint", cascade="all, delete-orphan")
+
+
+class ComplaintAICorrection(Base):
+    __tablename__ = "complaint_ai_corrections"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    complaint_pk: Mapped[int] = mapped_column(ForeignKey("complaints.id", ondelete="CASCADE"), index=True)
+    original_category: Mapped[str] = mapped_column(String(80))
+    original_subcategory: Mapped[str] = mapped_column(String(100))
+    original_severity: Mapped[str] = mapped_column(String(20))
+    original_department: Mapped[str] = mapped_column(String(100))
+    previous_category: Mapped[str] = mapped_column(String(80))
+    previous_subcategory: Mapped[str] = mapped_column(String(100))
+    previous_severity: Mapped[str] = mapped_column(String(20))
+    previous_department: Mapped[str] = mapped_column(String(100))
+    corrected_category: Mapped[str] = mapped_column(String(80))
+    corrected_subcategory: Mapped[str] = mapped_column(String(100))
+    corrected_severity: Mapped[str] = mapped_column(String(20))
+    corrected_department: Mapped[str] = mapped_column(String(100))
+    reason: Mapped[str] = mapped_column(String(500))
+    reviewer_username: Mapped[str] = mapped_column(String(120))
+    reviewer_role: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class ComplaintAttachment(Base):

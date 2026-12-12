@@ -37,6 +37,10 @@ class ComplaintOut(BaseModel):
     severity: str
     priority_score: int
     department: str
+    ai_predicted_category: str | None = None
+    ai_predicted_subcategory: str | None = None
+    ai_predicted_severity: str | None = None
+    ai_predicted_department: str | None = None
     ai_confidence: float
     ai_evidence_sources: list[str] = Field(default_factory=list)
     ai_confidence_info: dict[str, Any] = Field(default_factory=dict)
@@ -48,6 +52,10 @@ class ComplaintOut(BaseModel):
     status: str
     assigned_to: str | None
     human_reviewed: bool
+    ai_corrected: bool = False
+    corrected_by: str | None = None
+    corrected_at: datetime | None = None
+    correction_reason: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -128,6 +136,36 @@ class InAppNotificationOut(BaseModel):
 class StatusUpdate(BaseModel):
     status: str = Field(min_length=2, max_length=40)
     human_reviewed: bool = True
+
+
+class AICorrectionIn(BaseModel):
+    category: str = Field(min_length=2, max_length=80)
+    subcategory: str = Field(min_length=2, max_length=100)
+    severity: str = Field(pattern=r"^(Critical|High|Medium|Low)$")
+    department: str = Field(min_length=2, max_length=100)
+    reason: str = Field(min_length=5, max_length=500)
+    confirm_critical_downgrade: bool = False
+
+
+class ComplaintAICorrectionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    original_category: str
+    original_subcategory: str
+    original_severity: str
+    original_department: str
+    previous_category: str
+    previous_subcategory: str
+    previous_severity: str
+    previous_department: str
+    corrected_category: str
+    corrected_subcategory: str
+    corrected_severity: str
+    corrected_department: str
+    reason: str
+    reviewer_username: str
+    reviewer_role: str
+    created_at: datetime
 
 
 class AssignmentUpdate(BaseModel):

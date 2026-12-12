@@ -78,3 +78,31 @@ def migrate_ai_prediction_schema() -> None:
         for name, definition in additions.items():
             if name not in columns:
                 connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {name} {definition}"))
+
+
+def migrate_hitl_correction_schema() -> None:
+    """Add human-in-the-loop correction columns and backfill original predictions."""
+    columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
+    timestamp_type = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
+    additions = {
+        "ai_predicted_category": "VARCHAR(80)",
+        "ai_predicted_subcategory": "VARCHAR(100)",
+        "ai_predicted_severity": "VARCHAR(20)",
+        "ai_predicted_department": "VARCHAR(100)",
+        "ai_corrected": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "corrected_by": "VARCHAR(120)",
+        "corrected_at": timestamp_type,
+        "correction_reason": "VARCHAR(500)",
+    }
+    with engine.begin() as connection:
+        for name, definition in additions.items():
+            if name not in columns:
+                connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {name} {definition}"))
+        connection.execute(text(
+            "UPDATE complaints "
+            "SET ai_predicted_category = category, "
+            "ai_predicted_subcategory = subcategory, "
+            "ai_predicted_severity = severity, "
+            "ai_predicted_department = department "
+            "WHERE ai_predicted_category IS NULL"
+        ))

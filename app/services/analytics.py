@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import Complaint, ComplaintStatusHistory, StaffUser
 
 
@@ -65,6 +66,31 @@ def dashboard_metrics(
     if staff_username:
         workload_query = workload_query.filter(StaffUser.username == staff_username)
     staff_workload = workload_query.group_by(StaffUser.id).order_by(StaffUser.username).all()
+    review_threshold = get_settings().ai_review_threshold
+    low_conf_filter = Complaint.human_reviewed.is_(False) & (
+        Complaint.manual_review_required.is_(True) | (Complaint.ai_confidence < review_threshold)
+    )
+    human_reviewed_count = base.filter(Complaint.human_reviewed.is_(True)).count()
+    corrected_rows = base.filter(Complaint.ai_corrected.is_(True)).all()
+    corrected_count = len(corrected_rows)
+    low_conf_unreviewed = base.filter(low_conf_filter).count()
+    review_queue_total = base.filter(or_(low_conf_filter, Complaint.ai_corrected.is_(True))).count()
+    field_changes = {"Category": 0, "Subcategory": 0, "Severity": 0, "Department": 0}
+    orig_cat_counts: dict[str, int] = {}
+    for item in corrected_rows:
+        orig_cat = item.ai_predicted_category or item.category
+        orig_sub = item.ai_predicted_subcategory or item.subcategory
+        orig_sev = item.ai_predicted_severity or item.severity
+        orig_dept = item.ai_predicted_department or item.department
+        if orig_cat != item.category:
+            field_changes["Category"] += 1
+        if orig_sub != item.subcategory:
+            field_changes["Subcategory"] += 1
+        if orig_sev != item.severity:
+            field_changes["Severity"] += 1
+        if orig_dept != item.department:
+            field_changes["Department"] += 1
+        orig_cat_counts[orig_cat] = orig_cat_counts.get(orig_cat, 0) + 1
     return {
         "total_complaints": total,
         "open_complaints": active_query.count(),
@@ -89,6 +115,16 @@ def dashboard_metrics(
              "recommendation": f"Review recurring {cat.lower()} complaints and consider a preventive inspection."}
             for t, c, cat, n in recurring
         ],
+        "ai_review_metrics": {
+            "human_reviewed_complaints": human_reviewed_count,
+            "corrected_complaints": corrected_count,
+            "low_confidence_unreviewed": low_conf_unreviewed,
+            "review_queue_total": review_queue_total,
+            "correction_rate_percent": round((corrected_count / human_reviewed_count) * 100, 1) if human_reviewed_count else 0.0,
+            "agreement_rate_percent": round(((human_reviewed_count - corrected_count) / human_reviewed_count) * 100, 1) if human_reviewed_count else None,
+            "field_change_breakdown": [{"label": k, "count": v} for k, v in field_changes.items() if v > 0],
+            "corrections_by_original_category": [{"label": k, "count": v} for k, v in sorted(orig_cat_counts.items())],
+        },
         "note": "Metrics are calculated from this prototype database, not official Rail Madad data.",
     }
 

@@ -2,6 +2,7 @@ const $ = (selector) => document.querySelector(selector);
 let staffRole = '';
 let staffUsers = [];
 let departmentNames = [];
+let categoryNames = ['Cleanliness','Coach Maintenance','Electrical','Water Supply','Staff Behaviour','Security','Catering','Medical Assistance','Other'];
 let passengerSignedIn = false;
 let notificationTimer = null;
 let dashboardPage = 1;
@@ -430,16 +431,56 @@ function renderSeverity(items, target = $('#severity-chart')) {
   container.innerHTML = sorted.map(item => `<div class="severity-row"><span class="severity-label"><i class="severity-dot ${escapeHtml(item.label)}"></i>${escapeHtml(item.label)}</span><b>${item.count}</b></div>`).join('');
 }
 
+function renderCorrectionPanel(item) {
+  const origCat = item.ai_predicted_category || item.category;
+  const origSub = item.ai_predicted_subcategory || item.subcategory;
+  const origSev = item.ai_predicted_severity || item.severity;
+  const origDept = item.ai_predicted_department || item.department;
+  const correctionMeta = item.corrected_by
+    ? `<p class="micro-copy"><b>Last reviewed by:</b> ${escapeHtml(item.corrected_by)}${item.corrected_at ? ` · ${escapeHtml(new Date(item.corrected_at).toLocaleString())}` : ''} · <b>Reason:</b> ${escapeHtml(item.correction_reason || '—')}</p>`
+    : '';
+  const comparison = `<div class="hitl-comparison">
+    <div class="hitl-box"><small>Original AI prediction</small><b>${escapeHtml(origCat)} · ${escapeHtml(origSub)}</b><span>${escapeHtml(origSev)} · ${escapeHtml(origDept)} · Conf: ${Number(item.ai_confidence || 0).toFixed(2)}</span></div>
+    <div class="hitl-box"><small>${item.ai_corrected ? 'Corrected classification' : 'Current classification'}</small><b>${escapeHtml(item.category)} · ${escapeHtml(item.subcategory)}</b><span>${escapeHtml(item.severity)} · ${escapeHtml(item.department)} · Priority ${escapeHtml(item.priority_score)}</span></div>
+  </div>${correctionMeta}`;
+  if (staffRole === 'viewer' || item.status === 'Closed') return comparison;
+  const wasCritical = item.severity === 'Critical' || origSev === 'Critical';
+  const catOptions = (categoryNames.length ? categoryNames : [item.category]).map(c => `<option value="${escapeHtml(c)}" ${c===item.category?'selected':''}>${escapeHtml(c)}</option>`).join('');
+  const deptOptions = (departmentNames.length ? departmentNames : [item.department]).map(d => `<option value="${escapeHtml(d)}" ${d===item.department?'selected':''}>${escapeHtml(d)}</option>`).join('');
+  const sevOptions = ['Critical','High','Medium','Low'].map(s => {
+    const disabled = (wasCritical && s !== 'Critical' && staffRole !== 'admin') ? 'disabled' : '';
+    return `<option value="${s}" ${s===item.severity?'selected':''} ${disabled}>${s}</option>`;
+  }).join('');
+  const criticalConfirm = (wasCritical && staffRole === 'admin')
+    ? '<label class="hitl-downgrade-confirm"><input type="checkbox" name="confirm_critical_downgrade" /> Confirm safety verification to downgrade a Critical complaint</label>'
+    : (wasCritical ? '<p class="micro-copy">Critical complaints can only be downgraded by an administrator after safety verification.</p>' : '');
+  return `${comparison}<form class="hitl-form" data-correction-form="${escapeHtml(item.complaint_id)}">
+    <div class="hitl-form-grid">
+      <label>Category<select name="category" required>${catOptions}</select></label>
+      <label>Subcategory<input name="subcategory" value="${escapeHtml(item.subcategory)}" required minlength="2" maxlength="100" /></label>
+      <label>Severity<select name="severity" required>${sevOptions}</select></label>
+      <label>Department<select name="department" required>${deptOptions}</select></label>
+    </div>
+    <label class="full-field">Correction reason (required)<input name="reason" placeholder="Short reason for correction or verification (min 5 chars)" required minlength="5" maxlength="500" /></label>
+    ${criticalConfirm}
+    <div class="hitl-form-actions"><button type="submit" class="update-btn">Save AI correction</button><span class="micro-copy hitl-feedback" role="status"></span></div>
+  </form>`;
+}
+
 function renderComplaints(items) {
   const tbody = $('#complaint-rows');
   if (!items.length) { tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No complaints match these filters.</td></tr>'; return; }
   const transitions = {'Submitted':['Under Review','Assigned','Escalated'],'Assigned':['Under Review','In Progress','Escalated'],'Under Review':['Assigned','In Progress','Resolved','Escalated'],'In Progress':['Under Review','Resolved','Escalated'],'Escalated':['Under Review','Assigned','In Progress','Resolved'],'Resolved':['In Progress','Closed'],'Closed':[]};
   tbody.innerHTML = items.map(item => {
     const attachmentCount = (item.attachments || []).length;
-    const evidenceToggle = attachmentCount ? `<button type="button" class="evidence-toggle" data-toggle-details="${escapeHtml(item.complaint_id)}" aria-expanded="false">View evidence (${attachmentCount})</button>` : '';
+    const toggleLabel = attachmentCount ? `Review & evidence (${attachmentCount})` : 'Review / correct';
+    const badges = [
+      item.ai_corrected ? '<span class="hitl-badge corrected">AI corrected</span>' : '',
+      (!item.human_reviewed && item.manual_review_required) ? '<span class="hitl-badge review">Needs review</span>' : '',
+    ].filter(Boolean).join('');
     return `<tr>
     <td>${escapeHtml(item.complaint_id)}</td>
-    <td><b>${escapeHtml(item.category)}</b><br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span>${evidenceToggle ? `<div class="evidence-row-actions">${evidenceToggle}</div>` : ''}</td>
+    <td><b>${escapeHtml(item.category)}</b> ${badges}<br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span><div class="evidence-row-actions"><button type="button" class="evidence-toggle" data-toggle-details="${escapeHtml(item.complaint_id)}" data-toggle-label="${escapeHtml(toggleLabel)}" aria-expanded="false">${escapeHtml(toggleLabel)}</button></div></td>
     <td>${escapeHtml(item.train_number || '—')} / ${escapeHtml(item.coach_number || '—')}</td>
     <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></td>
     <td>${escapeHtml(item.department)}</td>
@@ -456,13 +497,43 @@ function renderComplaints(items) {
     const opening = detailRow.classList.contains('hidden');
     detailRow.classList.toggle('hidden', !opening);
     button.setAttribute('aria-expanded', opening ? 'true' : 'false');
-    button.textContent = opening ? 'Hide evidence' : `View evidence (${(items.find(row => row.complaint_id === id)?.attachments || []).length})`;
+    button.textContent = opening ? 'Hide details' : (button.dataset.toggleLabel || 'Review / correct');
     if (opening && !detailRow.dataset.rendered) {
       const rowItem = items.find(row => row.complaint_id === id);
       const cell = detailRow.querySelector('td');
       if (rowItem && cell) {
-        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${renderEvidenceViewer(rowItem.complaint_id, rowItem.attachments || [])}</div>`;
+        const evidenceHtml = (rowItem.attachments && rowItem.attachments.length) ? renderEvidenceViewer(rowItem.complaint_id, rowItem.attachments) : '';
+        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${renderCorrectionPanel(rowItem)}${evidenceHtml}</div>`;
         bindEvidenceViewer(cell);
+        const form = cell.querySelector('[data-correction-form]');
+        if (form) {
+          form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const fd = new FormData(form);
+            const submitBtn = form.querySelector('button[type="submit"]');
+            const feedbackEl = form.querySelector('.hitl-feedback');
+            submitBtn.disabled = true;
+            feedbackEl.textContent = 'Saving correction…';
+            try {
+              await api(`/api/complaints/${encodeURIComponent(id)}/correction`, {
+                method: 'PATCH',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                  category: fd.get('category'),
+                  subcategory: fd.get('subcategory'),
+                  severity: fd.get('severity'),
+                  department: fd.get('department'),
+                  reason: fd.get('reason'),
+                  confirm_critical_downgrade: fd.get('confirm_critical_downgrade') === 'on',
+                }),
+              });
+              await refreshDashboard();
+            } catch (error) {
+              feedbackEl.textContent = error.message;
+              submitBtn.disabled = false;
+            }
+          });
+        }
         detailRow.dataset.rendered = '1';
       }
     }
@@ -493,7 +564,13 @@ function renderAudit(items) {
   list.innerHTML = items.length ? items.map(item => {
     let details = {};
     try { details = JSON.parse(item.details || '{}'); } catch (_) {}
-    return `<div class="audit-item"><span><b>${escapeHtml(item.actor)}</b> changed <b>${escapeHtml(item.complaint_id || 'record')}</b> to <b>${escapeHtml(details.status || item.action)}</b></span><small>${escapeHtml(new Date(item.created_at).toLocaleString())}</small></div>`;
+    let summary = `changed <b>${escapeHtml(item.complaint_id || 'record')}</b> to <b>${escapeHtml(details.status || item.action)}</b>`;
+    if (item.action === 'complaint_ai_corrected' && details.to) {
+      summary = `corrected AI on <b>${escapeHtml(item.complaint_id || 'record')}</b> → <b>${escapeHtml(details.to.category || '')} / ${escapeHtml(details.to.severity || '')}</b>`;
+    } else if (item.action === 'reviewed_data_exported') {
+      summary = `exported <b>${escapeHtml(String(details.count ?? 0))}</b> reviewed records (${escapeHtml(details.format || 'json')})`;
+    }
+    return `<div class="audit-item"><span><b>${escapeHtml(item.actor)}</b> ${summary}</span><small>${escapeHtml(new Date(item.created_at).toLocaleString())}</small></div>`;
   }).join('') : 'No staff actions recorded.';
 }
 
@@ -501,9 +578,10 @@ async function refreshDashboard() {
   $('#dashboard-message').textContent = 'Loading dashboard data…';
   $('#dashboard-message').className = 'dashboard-message';
   try {
+    const reviewQueueParam = staffRole === 'admin' ? `&review_queue=${encodeURIComponent($('#filter-review-queue')?.value || '')}` : '';
     const [metrics, complaints, audit] = await Promise.all([
       api('/api/analytics'),
-      api(`/api/complaints?paginated=true&page=${dashboardPage}&page_size=20&q=${encodeURIComponent($('#filter-search').value)}&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&category=${encodeURIComponent($('#filter-category').value)}&department=${encodeURIComponent($('#filter-department').value)}&unassigned=${$('#filter-unassigned').value}`),
+      api(`/api/complaints?paginated=true&page=${dashboardPage}&page_size=20&q=${encodeURIComponent($('#filter-search').value)}&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&category=${encodeURIComponent($('#filter-category').value)}&department=${encodeURIComponent($('#filter-department').value)}&unassigned=${$('#filter-unassigned').value}${reviewQueueParam}`),
       api('/api/audit?limit=20')
     ]);
     $('#metric-total').textContent = metrics.total_complaints;
@@ -521,6 +599,9 @@ async function refreshDashboard() {
     renderBars($('#workload-chart'), metrics.staff_workload.map(item => ({label:`${item.username}${item.department ? ` · ${item.department}` : ''}${item.enabled ? '' : ' (disabled)'}`, count:item.active_complaints})));
     renderSeverity(metrics.feedback_sentiment || [], $('#feedback-chart'));
     $('#satisfaction-caption').textContent = metrics.satisfaction_percent == null ? 'No classified feedback yet' : `${metrics.satisfaction_percent}% positive sentiment across ${metrics.feedback_count} feedback responses`;
+    const reviewStats = metrics.ai_review_metrics || {};
+    $('#correction-caption').textContent = `Reviewed: ${reviewStats.human_reviewed_complaints || 0} · Corrected: ${reviewStats.corrected_complaints || 0} (${reviewStats.correction_rate_percent ?? 0}%) · Needs review: ${reviewStats.low_confidence_unreviewed || 0}`;
+    renderBars($('#correction-chart'), reviewStats.field_change_breakdown || []);
     renderComplaints(complaints.items);
     dashboardPages = complaints.pages;
     $('#page-label').textContent = `Page ${complaints.page} of ${dashboardPages} · ${complaints.total} complaints`;
@@ -565,7 +646,25 @@ function startNotificationPolling() {
 }
 
 $('#refresh-btn').addEventListener('click', refreshDashboard);
-['#filter-status','#filter-severity','#filter-category','#filter-department','#filter-unassigned'].forEach(selector => $(selector).addEventListener('change', () => { dashboardPage = 1; refreshDashboard(); }));
+['#filter-status','#filter-severity','#filter-category','#filter-department','#filter-unassigned','#filter-review-queue'].forEach(selector => $(selector)?.addEventListener('change', () => { dashboardPage = 1; refreshDashboard(); }));
+['json','csv'].forEach(fmt => $(`#export-reviewed-${fmt}`)?.addEventListener('click', async () => {
+  try {
+    const response = await fetch(`/api/admin/reviewed-export?format=${fmt}`);
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.detail || `Export failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `rail_madad_reviewed_data.${fmt}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } catch (error) { alert(error.message); }
+}));
 $('#filter-search').addEventListener('input', () => {
   clearTimeout(searchDebounce);
   searchDebounce = setTimeout(() => { dashboardPage = 1; refreshDashboard(); }, 300);
@@ -582,6 +681,8 @@ function setStaffView(signedIn, username = '') {
   $('#staff-user-admin').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
   $('#staff-notification-panel').classList.toggle('hidden', !signedIn);
   $('#filter-unassigned').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
+  $('#filter-review-queue')?.classList.toggle('hidden', !signedIn || staffRole !== 'admin');
+  $('#export-reviewed-actions')?.classList.toggle('hidden', !signedIn || staffRole !== 'admin');
 }
 
 function updateStaffLoginButton() {
@@ -681,6 +782,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
   try {
     const config = await api('/api/config');
     departmentNames = config.departments || [];
+    if (Array.isArray(config.categories) && config.categories.length) categoryNames = config.categories;
     $('#new-staff-department').innerHTML = '<option value="">No department</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
     $('#filter-department').innerHTML = '<option value="">All departments</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
     $('#max-upload').textContent = config.max_upload_mb;
