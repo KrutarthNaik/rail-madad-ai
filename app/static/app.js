@@ -60,6 +60,42 @@ function renderSlaBadge(item) {
   return `<span class="sla-pill on_track">${escapeHtml(label)}</span>`;
 }
 
+function renderResolutionEstimateBadge(item) {
+  const est = item && item.resolution_estimate;
+  if (!est) return '';
+  if (est.requires_immediate_assistance) {
+    return '<span class="eta-pill emergency">Immediate help · 139 / 112</span>';
+  }
+  if (est.status_state === 'completed') return '';
+  const cls = est.source === 'historical' ? 'historical' : 'fallback';
+  const tag = est.source === 'historical' ? `Hist (${Number(est.sample_count || 0)})` : 'SLA fallback';
+  return `<span class="eta-pill ${cls}" title="${escapeHtml(est.source_label || '')}">Est. ${escapeHtml(est.estimated_range_display)} · ${escapeHtml(tag)}</span>`;
+}
+
+function renderResolutionEstimateBlock(item, { forPassenger = false } = {}) {
+  const est = item && item.resolution_estimate;
+  if (!est) return '';
+  if (est.requires_immediate_assistance) {
+    const staffMeta = !forPassenger
+      ? `<p class="micro-copy">${escapeHtml(est.source_label || '')}${est.workload_summary ? ` · ${escapeHtml(est.workload_summary)}` : ''} · ${escapeHtml(est.disclaimer || '')}</p>`
+      : '';
+    return `<div class="eta-box emergency"><p class="review-warning">${escapeHtml(est.immediate_assistance_guidance || 'Contact railway staff or call 139 / 112 immediately.')}</p>${staffMeta}</div>`;
+  }
+  if (est.status_state === 'completed') {
+    return `<p class="micro-copy"><b>Resolution status:</b> ${escapeHtml(est.source_label || est.estimated_range_display)}</p>`;
+  }
+  const badge = est.source === 'historical'
+    ? `<span class="eta-pill historical">Historical (${Number(est.sample_count || 0)} cases)</span>`
+    : '<span class="eta-pill fallback">SLA-based fallback</span>';
+  const medianTxt = est.estimated_median_minutes ? ` · Typical midpoint: ~${formatDurationMinutes(est.estimated_median_minutes * 60)}` : '';
+  return `<div class="eta-box">
+    <div class="eta-head"><strong>Estimated resolution window: ${escapeHtml(est.estimated_range_display)}</strong>${badge}</div>
+    <p class="micro-copy">${escapeHtml(est.source_label || '')}${escapeHtml(medianTxt)}</p>
+    ${est.workload_summary ? `<p class="micro-copy">${escapeHtml(est.workload_summary)} (load factor ${Number(est.workload_factor || 1).toFixed(2)}×)</p>` : ''}
+    <p class="micro-copy">${escapeHtml(est.disclaimer || '')}</p>
+  </div>`;
+}
+
 function formatBytes(bytes) {
   const size = Number(bytes) || 0;
   if (size <= 0) return 'Size unknown';
@@ -317,6 +353,7 @@ function renderResult(item) {
       <div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div>
     </div>
     <p class="result-summary">${escapeHtml(item.ai_summary || '')}</p>
+    ${renderResolutionEstimateBlock(item, { forPassenger: true })}
     ${item.sla_deadline ? `<p class="micro-copy">Prototype SLA target: ${renderSlaBadge(item)} (due ${escapeHtml(new Date(item.sla_deadline).toLocaleString())}; not an official guarantee)</p>` : ''}
     <p class="micro-copy">Mode: ${escapeHtml(modeLabel)} · Evidence: ${escapeHtml((item.ai_evidence_sources || []).join(', ') || 'none')} · Rule signal: ${Number(item.ai_confidence || 0).toFixed(2)} · Method: ${escapeHtml(item.ai_method)}. Scores are triage signals, not measured model accuracy.</p>
     ${reviewWarning}
@@ -555,11 +592,14 @@ function renderComplaints(items) {
       item.pending_duplicate_count > 0 ? `<span class="hitl-badge review">Duplicate? (${item.pending_duplicate_count})</span>` : '',
     ].filter(Boolean).join('');
     const allowedNext = (transitions[item.status] || []).filter(s => !(item.status === 'Resolved' && item.passenger_confirmation_status === 'pending' && s === 'Closed'));
+    const etaBadge = renderResolutionEstimateBadge(item);
+    const slaBadge = renderSlaBadge(item);
+    const metaPills = [slaBadge, item.sla_escalated_at ? '<span class="hitl-badge review">Auto-escalated</span>' : '', etaBadge].filter(Boolean).join(' ');
     return `<tr>
     <td>${escapeHtml(item.complaint_id)}</td>
     <td><b>${escapeHtml(item.category)}</b> ${badges}<br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span><div class="evidence-row-actions"><button type="button" class="evidence-toggle" data-toggle-details="${escapeHtml(item.complaint_id)}" data-toggle-label="${escapeHtml(toggleLabel)}" aria-expanded="false">${escapeHtml(toggleLabel)}</button></div></td>
     <td>${escapeHtml(item.train_number || '—')} / ${escapeHtml(item.coach_number || '—')}</td>
-    <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span>${renderSlaBadge(item) ? `<div class="sla-cell-meta">${renderSlaBadge(item)}${item.sla_escalated_at ? ' <span class="hitl-badge review">Auto-escalated</span>' : ''}</div>` : ''}</td>
+    <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span>${metaPills ? `<div class="sla-cell-meta">${metaPills}</div>` : ''}</td>
     <td>${escapeHtml(item.department)}</td>
     <td>${staffRole === 'admin' ? `<select class="assignee-select" data-assignment-id="${escapeHtml(item.complaint_id)}"><option value="">Unassigned</option>${staffUsers.filter(user => user.role==='staff' && user.enabled && user.available && user.department===item.department).map(user => `<option value="${escapeHtml(user.username)}" ${user.username===item.assigned_to?'selected':''}>${escapeHtml(user.username)}</option>`).join('')}</select>` : escapeHtml(item.assigned_to || 'Unassigned')}</td>
     <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}"><option value="${escapeHtml(item.status)}">${escapeHtml(item.status)}</option>${allowedNext.map(s => `<option>${escapeHtml(s)}</option>`).join('')}</select>`}</td>
@@ -583,7 +623,7 @@ function renderComplaints(items) {
         const slaLine = rowItem.sla_deadline
           ? `<p class="micro-copy"><b>SLA target:</b> ${escapeHtml(new Date(rowItem.sla_deadline).toLocaleString())} · ${renderSlaBadge(rowItem)}${rowItem.sla_escalation_reason ? ` · <b>Escalation reason:</b> ${escapeHtml(rowItem.sla_escalation_reason)}` : ''}</p>`
           : '';
-        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${slaLine}${renderResolutionHistory(rowItem)}<div class="incident-detail-slot"><p class="micro-copy">Checking incident grouping and duplicate suggestions…</p></div>${renderCorrectionPanel(rowItem)}${renderStaffResolutionPanel(rowItem)}${evidenceHtml}</div>`;
+        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${slaLine}${renderResolutionEstimateBlock(rowItem, { forPassenger: false })}${renderResolutionHistory(rowItem)}<div class="incident-detail-slot"><p class="micro-copy">Checking incident grouping and duplicate suggestions…</p></div>${renderCorrectionPanel(rowItem)}${renderStaffResolutionPanel(rowItem)}${evidenceHtml}</div>`;
         bindEvidenceViewer(cell);
         loadComplaintDuplicates(rowItem.complaint_id, cell.querySelector('.incident-detail-slot'));
         const resolveForm = cell.querySelector('[data-resolve-form]');
@@ -755,6 +795,10 @@ async function refreshDashboard() {
     $('#metric-critical').textContent = metrics.critical_complaints;
     $('#metric-overdue').textContent = metrics.sla_overdue_complaints ?? metrics.overdue_complaints;
     $('#metric-resolution-time').textContent = metrics.average_resolution_hours == null ? '—' : `${metrics.average_resolution_hours} h`;
+    const estStats = metrics.resolution_estimate_metrics || {};
+    $('#metric-resolution-time').title = estStats.median_resolution_hours != null
+      ? `Median: ${estStats.median_resolution_hours} h · IQR: ${estStats.p25_resolution_hours ?? '—'}–${estStats.p75_resolution_hours ?? '—'} h (${estStats.valid_historical_samples} valid historical samples, ${estStats.excluded_historical_records} excluded)`
+      : '';
     $('#metric-rate').textContent = `${metrics.resolution_rate_percent}%`;
     renderBars($('#category-chart'), metrics.category_breakdown);
     renderSeverity(metrics.severity_breakdown);
@@ -1061,7 +1105,11 @@ async function renderTrackedComplaint(id) {
   const feedbackHtml = item.status === 'Closed'
     ? `<form id="feedback-form" class="feedback-form"><input name="feedback" value="${escapeHtml(item.feedback || '')}" placeholder="Share feedback about the handling of this closed complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy">${item.feedback ? `Saved feedback (${escapeHtml(item.feedback_sentiment || 'recorded')}).` : ''}</div>`
     : '<p class="micro-copy">Feedback can be submitted once you accept a resolution and close the complaint.</p>';
-  resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority &amp; SLA target</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span> ${renderSlaBadge(item)}</b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>SLA target / Last updated</small><b>${escapeHtml(item.sla_deadline ? new Date(item.sla_deadline).toLocaleString() : new Date(item.updated_at).toLocaleString())}</b></div></div>${incidentHtml}<div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div>${renderResolutionHistory(item)}<div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}${confirmHtml}${feedbackHtml}`;
+  const est = item.resolution_estimate;
+  const estSummaryValue = est
+    ? (est.requires_immediate_assistance ? 'Call 139 / 112 immediately' : escapeHtml(est.estimated_range_display))
+    : 'Not available';
+  resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority &amp; SLA target</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span> ${renderSlaBadge(item)}</b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>Estimated resolution</small><b>${estSummaryValue}</b></div></div>${renderResolutionEstimateBlock(item, { forPassenger: true })}${incidentHtml}<div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div>${renderResolutionHistory(item)}<div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}${confirmHtml}${feedbackHtml}`;
   bindEvidenceViewer(resultEl);
   $('#accept-resolution-btn')?.addEventListener('click', async (acceptEvent) => {
     const btn = acceptEvent.currentTarget;

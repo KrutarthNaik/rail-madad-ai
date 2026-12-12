@@ -8,6 +8,28 @@ from app.models import Complaint, ComplaintDuplicateSuggestion, ComplaintStatusH
 from app.services.sla import as_utc
 
 
+def query_resolved_timestamps_by_complaint(db: Session) -> dict[int, datetime]:
+    """Fetch latest resolved status timestamp per complaint for reuse across analytics and estimation."""
+    return dict(
+        db.query(ComplaintStatusHistory.complaint_pk, func.max(ComplaintStatusHistory.created_at))
+        .filter(ComplaintStatusHistory.to_status == "Resolved")
+        .group_by(ComplaintStatusHistory.complaint_pk)
+        .all()
+    )
+
+
+def query_staff_workload_rows(db: Session, staff_username: str | None = None):
+    """Fetch active unresolved complaint counts per configured staff account."""
+    completed_statuses = ("Resolved", "Closed")
+    workload_query = db.query(
+        StaffUser.username, StaffUser.department, StaffUser.enabled, StaffUser.available,
+        func.sum(case((Complaint.status.notin_(completed_statuses), 1), else_=0)).label("active_count"),
+    ).outerjoin(Complaint, Complaint.assigned_to == StaffUser.username).filter(StaffUser.role == "staff")
+    if staff_username:
+        workload_query = workload_query.filter(StaffUser.username == staff_username)
+    return workload_query.group_by(StaffUser.id).order_by(StaffUser.username).all()
+
+
 def dashboard_metrics(
     db: Session,
     staff_username: str | None = None,
@@ -38,14 +60,10 @@ def dashboard_metrics(
     feedback = base.with_entities(Complaint.feedback_sentiment, func.count(Complaint.id)).filter(Complaint.feedback_sentiment.isnot(None)).group_by(Complaint.feedback_sentiment).all()
     feedback_counts = dict(feedback)
     feedback_count = sum(feedback_counts.values())
-    resolved_at_by_id = dict(
-        db.query(ComplaintStatusHistory.complaint_pk, func.max(ComplaintStatusHistory.created_at))
-        .filter(ComplaintStatusHistory.to_status == "Resolved")
-        .group_by(ComplaintStatusHistory.complaint_pk)
-        .all()
-    )
+    resolved_at_by_id = query_resolved_timestamps_by_complaint(db)
+    completed_rows = base.filter(Complaint.status.in_(completed_statuses)).all()
     durations = []
-    for complaint in base.filter(Complaint.status.in_(completed_statuses)).all():
+    for complaint in completed_rows:
         resolved_at = resolved_at_by_id.get(complaint.id) or complaint.updated_at
         if resolved_at and complaint.created_at:
             start = complaint.created_at
@@ -60,14 +78,18 @@ def dashboard_metrics(
         func.count(Complaint.id).label("count"),
     ).filter((Complaint.train_number.isnot(None)) | (Complaint.coach_number.isnot(None)))
     recurring = recurring_query.group_by(Complaint.train_number, Complaint.coach_number, Complaint.category).having(func.count(Complaint.id) >= 2).order_by(func.count(Complaint.id).desc()).limit(10).all()
-    workload_query = db.query(
-        StaffUser.username, StaffUser.department, StaffUser.enabled, StaffUser.available,
-        func.sum(case((Complaint.status.notin_(completed_statuses), 1), else_=0)).label("active_count"),
-    ).outerjoin(Complaint, Complaint.assigned_to == StaffUser.username).filter(StaffUser.role == "staff")
-    if staff_username:
-        workload_query = workload_query.filter(StaffUser.username == staff_username)
-    staff_workload = workload_query.group_by(StaffUser.id).order_by(StaffUser.username).all()
-    review_threshold = get_settings().ai_review_threshold
+    staff_workload = query_staff_workload_rows(db, staff_username=staff_username)
+    settings = get_settings()
+    from app.services.estimation import summarize_valid_samples
+    resolution_estimate_metrics = summarize_valid_samples(
+        completed_rows,
+        resolved_at_by_id,
+        now=as_of,
+        min_samples=settings.eta_min_samples,
+        min_duration_minutes=settings.eta_min_duration_minutes,
+        max_duration_days=settings.eta_max_duration_days,
+    )
+    review_threshold = settings.ai_review_threshold
     low_conf_filter = Complaint.human_reviewed.is_(False) & (
         Complaint.manual_review_required.is_(True) | (Complaint.ai_confidence < review_threshold)
     )
@@ -168,6 +190,7 @@ def dashboard_metrics(
             "overdue_complaints": sla_overdue_count,
             "auto_escalated_complaints": sla_auto_escalated_count,
         },
+        "resolution_estimate_metrics": resolution_estimate_metrics,
         "incident_metrics": {
             "total_incident_groups": len(incident_groups),
             "active_incident_groups": sum(1 for g in incident_groups if g.status == "Open"),

@@ -41,6 +41,9 @@ class Settings:
     duplicate_window_hours: int = int(os.getenv("DUPLICATE_WINDOW_HOURS", "24"))
     duplicate_similarity_threshold: float = float(os.getenv("DUPLICATE_SIMILARITY_THRESHOLD", "0.55"))
     duplicate_max_candidates: int = int(os.getenv("DUPLICATE_MAX_CANDIDATES", "50"))
+    eta_min_samples: int = int(os.getenv("ETA_MIN_SAMPLES", "3"))
+    eta_min_duration_minutes: float = float(os.getenv("ETA_MIN_DURATION_MINUTES", "1.0"))
+    eta_max_duration_days: int = int(os.getenv("ETA_MAX_DURATION_DAYS", "30"))
 
 
 @lru_cache

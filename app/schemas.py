@@ -59,6 +59,29 @@ class DuplicateSuggestionOut(BaseModel):
     reviewed_at: datetime | None = None
 
 
+class ResolutionEstimateOut(BaseModel):
+    status_state: str
+    source: str
+    source_label: str
+    estimated_min_minutes: int | None = None
+    estimated_median_minutes: int | None = None
+    estimated_max_minutes: int | None = None
+    estimated_range_display: str
+    sample_count: int = 0
+    min_samples_required: int = 3
+    historical_p25_minutes: int | None = None
+    historical_median_minutes: int | None = None
+    historical_p75_minutes: int | None = None
+    sla_target_minutes: int | None = None
+    workload_active_count: int = 0
+    workload_factor: float = 1.0
+    workload_summary: str | None = None
+    requires_immediate_assistance: bool = False
+    immediate_assistance_guidance: str | None = None
+    is_guaranteed: bool = False
+    disclaimer: str
+
+
 class ComplaintOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -120,6 +143,7 @@ class ComplaintOut(BaseModel):
     reopen_count: int = 0
     resolution_history: list[ComplaintResolutionOut] = Field(default_factory=list)
     resolution_evidence_optional_reason: str | None = None
+    resolution_estimate: ResolutionEstimateOut | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -200,6 +224,7 @@ class ComplaintTrackingOut(BaseModel):
     resolution_history: list[ComplaintResolutionOut] = Field(default_factory=list)
     feedback: str | None = None
     feedback_sentiment: str | None = None
+    resolution_estimate: ResolutionEstimateOut | None = None
     created_at: datetime
     updated_at: datetime
 

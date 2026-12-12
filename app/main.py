@@ -19,7 +19,7 @@ from sqlalchemy import case, or_, text
 from app.config import get_settings
 from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_sla_schema, migrate_verified_resolution_schema
 from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, PassengerUser, SLAPolicy, StaffUser
-from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
@@ -32,6 +32,12 @@ from app.services.duplicates import (
     list_suggestions_for_complaint,
     reject_duplicate_suggestion,
     sync_incident_group_on_status_change,
+)
+from app.services.estimation import (
+    EstimationContext,
+    estimate_complaint_resolution,
+    get_estimation_context,
+    invalidate_estimation_cache,
 )
 from app.services.routing import ROUTING_CONTACTS, route_complaint
 from app.services.sla import SLA_DISCLAIMER, calculate_sla_deadline, compute_sla_fields, get_sla_policy, run_sla_escalations, update_sla_policy
@@ -247,6 +253,7 @@ def create_staff_user(payload: StaffUserCreate, request: Request, db: Session = 
     db.add(user)
     db.add(AuditLog(actor=actor.username, action="staff_user_created", details=json.dumps({"username": username, "role": payload.role})))
     db.commit()
+    invalidate_estimation_cache()
     db.refresh(user)
     return user
 
@@ -284,6 +291,7 @@ def update_staff_user(username: str, payload: StaffUserUpdate, request: Request,
         user.auth_version += 1
     db.add(AuditLog(actor=actor.username, action="staff_user_updated", details=json.dumps({"username": username, **changes})))
     db.commit()
+    invalidate_estimation_cache()
     db.refresh(user)
     return user
 
@@ -577,6 +585,7 @@ async def create_complaint(
             add_notification(db, complaint, "assigned", "Complaint assigned", message, passenger=True, staff_username=assignee.username)
         detect_and_store_duplicate_suggestions(db, complaint, now=now)
         db.commit()
+        invalidate_estimation_cache()
     except Exception as exc:
         db.rollback()
         if not settings.vercel_deployment:
@@ -633,6 +642,7 @@ def _serialize_complaint_out(
     db: Session | None = None,
     now: datetime | None = None,
     include_staff_group_details: bool = False,
+    estimation_ctx: EstimationContext | None = None,
 ) -> ComplaintOut:
     out = ComplaintOut.model_validate(complaint)
     if not out.attachments and complaint.media_path:
@@ -672,6 +682,9 @@ def _serialize_complaint_out(
                 ComplaintDuplicateSuggestion.candidate_complaint_pk == complaint.id,
             ),
         ).count()
+    out.resolution_estimate = ResolutionEstimateOut.model_validate(
+        estimate_complaint_resolution(complaint, db=db, ctx=estimation_ctx, now=now)
+    )
     return out
 
 
@@ -706,6 +719,7 @@ def _build_tracking_out(complaint: Complaint, db: Session, *, include_complaint_
         "resolution_history": _resolution_history_for(db, complaint.id),
         "feedback": complaint.passenger_feedback,
         "feedback_sentiment": complaint.feedback_sentiment,
+        "resolution_estimate": estimate_complaint_resolution(complaint, db=db),
         "created_at": complaint.created_at,
         "updated_at": complaint.updated_at,
     }
@@ -999,12 +1013,13 @@ def list_complaints(
         Complaint.created_at.desc(),
     )
     include_staff_details = identity_type == "staff"
+    estimation_ctx = get_estimation_context(db, now=now_utc)
     if paginated:
         total = query.order_by(None).count()
         items = query.offset((page - 1) * page_size).limit(page_size).all()
-        return {"items": [_serialize_complaint_out(item, db=db, now=now_utc, include_staff_group_details=include_staff_details) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
+        return {"items": [_serialize_complaint_out(item, db=db, now=now_utc, include_staff_group_details=include_staff_details, estimation_ctx=estimation_ctx) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
     items = query.offset((page - 1) * limit).limit(limit).all()
-    return [_serialize_complaint_out(item, db=db, now=now_utc, include_staff_group_details=include_staff_details) for item in items]
+    return [_serialize_complaint_out(item, db=db, now=now_utc, include_staff_group_details=include_staff_details, estimation_ctx=estimation_ctx) for item in items]
 
 
 @app.get("/api/complaints/{complaint_id}", response_model=ComplaintTrackingOut)
@@ -1139,6 +1154,7 @@ async def resolve_complaint(
         saved_attachments=saved_attachments,
     )
     db.commit()
+    invalidate_estimation_cache()
     db.refresh(complaint)
     return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
 
@@ -1165,6 +1181,7 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
             propagate_to_incident=payload.propagate_to_incident,
         )
         db.commit()
+        invalidate_estimation_cache()
         db.refresh(complaint)
         return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
     if previous_status == "Resolved" and payload.status == "Closed" and complaint.passenger_confirmation_status == "pending":
@@ -1195,6 +1212,7 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
             propagate=payload.propagate_to_incident,
         )
     db.commit()
+    invalidate_estimation_cache()
     db.refresh(complaint)
     return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
 
@@ -1258,6 +1276,7 @@ def _process_passenger_resolution_response(
             created_at=as_of,
         ))
         db.commit()
+        invalidate_estimation_cache()
         db.refresh(complaint)
         return _build_tracking_out(complaint, db, include_complaint_ids=False)
 
@@ -1326,6 +1345,7 @@ def _process_passenger_resolution_response(
         created_at=as_of,
     ))
     db.commit()
+    invalidate_estimation_cache()
     db.refresh(complaint)
     return _build_tracking_out(complaint, db, include_complaint_ids=False)
 
@@ -1442,8 +1462,9 @@ def update_assignment(complaint_id: str, payload: AssignmentUpdate, request: Req
         message = f"Complaint {complaint.complaint_id} was assigned to {payload.assigned_to}."
         add_notification(db, complaint, "assigned", "Complaint assigned", message, passenger=True, staff_username=payload.assigned_to)
     db.commit()
+    invalidate_estimation_cache()
     db.refresh(complaint)
-    return _serialize_complaint_out(complaint)
+    return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
 
 
 @app.get("/api/complaints/{complaint_id}/assignment-history")
@@ -1597,8 +1618,9 @@ def correct_ai_prediction(complaint_id: str, payload: AICorrectionIn, request: R
         }),
     ))
     db.commit()
+    invalidate_estimation_cache()
     db.refresh(complaint)
-    return _serialize_complaint_out(complaint)
+    return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
 
 
 @app.get("/api/complaints/{complaint_id}/corrections", response_model=list[ComplaintAICorrectionOut])
@@ -1769,13 +1791,16 @@ def get_sla_targets(request: Request, db: Session = Depends(get_db)):
 def save_sla_targets(payload: SLAPolicyUpdate, request: Request, db: Session = Depends(get_db)):
     actor = require_roles(request, db, "admin")
     updated = update_sla_policy(db, payload.model_dump(), actor.username)
+    invalidate_estimation_cache()
     return {"deadlines_minutes": updated, "is_prototype_target": True, "disclaimer": SLA_DISCLAIMER}
 
 
 @app.post("/api/admin/sla/run")
 def run_sla_check_admin(request: Request, db: Session = Depends(get_db)):
     actor = require_roles(request, db, "admin")
-    return run_sla_escalations(db, actor=actor.username)
+    res = run_sla_escalations(db, actor=actor.username)
+    invalidate_estimation_cache()
+    return res
 
 
 @app.api_route("/api/cron/sla", methods=["GET", "POST"])
@@ -1787,7 +1812,9 @@ def run_sla_check_cron(request: Request, db: Session = Depends(get_db)):
     token = auth_header[len(prefix):] if auth_header.startswith(prefix) else ""
     if not token or not hmac.compare_digest(token, settings.cron_secret):
         raise HTTPException(401, "Invalid cron authorization token.")
-    return run_sla_escalations(db, actor="sla_cron")
+    res = run_sla_escalations(db, actor="sla_cron")
+    invalidate_estimation_cache()
+    return res
 
 
 @app.get("/api/config")
