@@ -225,8 +225,19 @@ $('#passenger-logout').addEventListener('click', async () => {
 function renderResult(item) {
   const el = $('#result-card');
   el.classList.remove('hidden');
+  const confInfo = item.confidence_info || {};
+  const modeLabel = confInfo.inference_mode === 'ai_assisted'
+    ? `AI-assisted (${(confInfo.models_used || []).join(', ')})`
+    : 'Rule-based fallback';
+  const criticalAlert = item.severity === 'Critical'
+    ? '<p class="review-warning">EMERGENCY NOTICE: Contact on-board railway staff or call 139 / 112 immediately — do not wait for app triage.</p>'
+    : '';
+  const reviewWarning = item.manual_review_required
+    ? `<p class="review-warning">${confInfo.uncertain_critical ? 'Uncertain critical signal — immediate human review required.' : 'This prediction is uncertain or safety-related and requires authorised staff review.'}</p>`
+    : '';
   el.innerHTML = `
     <div class="result-head"><h3>Complaint registered</h3><span class="result-id">${escapeHtml(item.complaint_id)}</span></div>
+    ${criticalAlert}
     <div class="result-grid">
       <div><small>Category</small><strong>${escapeHtml(item.category)}</strong></div>
       <div><small>Subcategory</small><strong>${escapeHtml(item.subcategory)}</strong></div>
@@ -234,8 +245,8 @@ function renderResult(item) {
       <div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div>
     </div>
     <p class="result-summary">${escapeHtml(item.ai_summary || '')}</p>
-    <p class="micro-copy">Evidence: ${escapeHtml((item.ai_evidence_sources || []).join(', ') || 'none')} · Rule signal: ${Number(item.ai_confidence || 0).toFixed(2)} · Method: ${escapeHtml(item.ai_method)}. Scores are not measured model accuracy.</p>
-    ${item.manual_review_required ? '<p class="review-warning">This prediction is uncertain or safety-related and requires authorised staff review.</p>' : ''}
+    <p class="micro-copy">Mode: ${escapeHtml(modeLabel)} · Evidence: ${escapeHtml((item.ai_evidence_sources || []).join(', ') || 'none')} · Rule signal: ${Number(item.ai_confidence || 0).toFixed(2)} · Method: ${escapeHtml(item.ai_method)}. Scores are triage signals, not measured model accuracy.</p>
+    ${reviewWarning}
     ${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}`;
   bindEvidenceViewer(el);
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -244,8 +255,18 @@ function renderResult(item) {
 function renderAIReview(item) {
   const card = $('#ai-preview');
   card.classList.remove('hidden');
+  const confInfo = item.confidence_info || {};
+  const modeLabel = confInfo.inference_mode === 'ai_assisted'
+    ? `AI-assisted (${(confInfo.models_used || []).join(', ')})`
+    : 'Rule-based fallback';
+  const criticalAlert = item.severity === 'Critical'
+    ? '<p class="review-warning">EMERGENCY NOTICE: Contact on-board railway staff or call 139 / 112 immediately before waiting for app processing.</p>'
+    : '';
   const evidenceText = [item.transcript ? `<details><summary>Review extracted transcript</summary><p>${escapeHtml(item.transcript)}</p></details>` : '', item.ocr_text ? `<details><summary>Review extracted image text</summary><p>${escapeHtml(item.ocr_text)}</p></details>` : ''].join('');
-  card.innerHTML = `<div class="ai-review-heading"><b>AI generated details — review before submitting</b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></div><div class="result-grid"><div><small>Category</small><strong>${escapeHtml(item.category)} · ${escapeHtml(item.subcategory)}</strong></div><div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div><div><small>Evidence sources</small><strong>${escapeHtml(item.evidence_sources.join(', ') || 'No readable evidence')}</strong></div><div><small>Rule signal</small><strong>${Number(item.confidence).toFixed(2)} (not accuracy)</strong></div></div><p class="result-summary">${escapeHtml(item.summary)}</p>${evidenceText}<p class="micro-copy">${escapeHtml(item.confidence_info.explanation || '')} ${escapeHtml(item.processing_notes.join(' · '))}</p>${item.manual_review_required ? '<p class="review-warning">Manual review recommended. Check the category, severity, and extracted evidence before submission.</p>' : '<p class="micro-copy">Review the suggested details before submitting; staff will verify the complaint.</p>'}`;
+  const reviewNote = item.manual_review_required
+    ? `<p class="review-warning">${confInfo.uncertain_critical ? 'Uncertain critical signal — immediate human review required.' : 'Manual review recommended. Check the category, severity, and extracted evidence before submission.'}</p>`
+    : '<p class="micro-copy">Review the suggested details before submitting; staff will verify the complaint.</p>';
+  card.innerHTML = `<div class="ai-review-heading"><b>AI generated details — review before submitting</b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></div>${criticalAlert}<div class="result-grid"><div><small>Category</small><strong>${escapeHtml(item.category)} · ${escapeHtml(item.subcategory)}</strong></div><div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div><div><small>Evidence sources</small><strong>${escapeHtml(item.evidence_sources.join(', ') || 'No readable evidence')}</strong></div><div><small>Mode / signal</small><strong>${escapeHtml(modeLabel)} · ${Number(item.confidence).toFixed(2)} (not accuracy)</strong></div></div><p class="result-summary">${escapeHtml(item.summary)}</p>${evidenceText}<p class="micro-copy">${escapeHtml(confInfo.explanation || '')} ${escapeHtml(item.processing_notes.join(' · '))}</p>${reviewNote}`;
 }
 
 function clearAIReview() {
@@ -645,7 +666,10 @@ $('#chat-form').addEventListener('submit', async (event) => {
   messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble user">${escapeHtml(message)}</div>`);
   input.value = '';
   try {
-    const response = await api('/api/chatbot', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message})});
+    const complaintForm = $('#complaint-form');
+    const trainNumber = complaintForm ? complaintForm.elements.train_number?.value.trim() || null : null;
+    const coachNumber = complaintForm ? complaintForm.elements.coach_number?.value.trim() || null : null;
+    const response = await api('/api/chatbot', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message, train_number: trainNumber, coach_number: coachNumber})});
     messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble bot">${escapeHtml(response.reply)}<br><br><b>Suggested category:</b> ${escapeHtml(response.detected_category)}<br><b>Suggested urgency:</b> ${escapeHtml(response.detected_severity)}<br><b>Department:</b> ${escapeHtml(response.suggested_department)}</div>`);
   } catch (error) {
     messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble bot">${escapeHtml(error.message)}</div>`);

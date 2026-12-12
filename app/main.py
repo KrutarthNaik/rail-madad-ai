@@ -17,7 +17,7 @@ from app.database import Base, engine, get_db, migrate_ai_prediction_schema, mig
 from app.models import AuditLog, Complaint, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, StaffUser
 from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
-from app.services.ai_pipeline import analyse_evidence
+from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
 from app.services.routing import ROUTING_CONTACTS, route_complaint
@@ -919,6 +919,7 @@ def public_config(db: Session = Depends(get_db)):
             "whisper_audio_transcription_enabled": settings.enable_whisper,
             "ocr_enabled": settings.enable_ocr,
             "video_frame_analysis_enabled": settings.enable_video_analysis,
+            "runtime_available": get_ai_runtime_status(),
         },
         "notice": "Prototype only. AI suggestions require human review; not connected to production Rail Madad APIs.",
     }

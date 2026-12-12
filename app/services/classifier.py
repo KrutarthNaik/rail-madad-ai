@@ -52,7 +52,29 @@ CATEGORY_RULES = {
     },
 }
 
-CRITICAL_TERMS = ["fire", "smoke", "unconscious", "breathing difficulty", "chest pain", "serious injury", "bleeding heavily", "violence", "weapon", "electrocution", "sparking wire"]
+CRITICAL_TERMS = [
+    "fire",
+    "smoke",
+    "unconscious",
+    "breathing difficulty",
+    "not breathing",
+    "cannot breathe",
+    "can't breathe",
+    "chest pain",
+    "heart attack",
+    "serious injury",
+    "bleeding heavily",
+    "heavy bleeding",
+    "severe bleeding",
+    "violence",
+    "weapon",
+    "assault",
+    "bomb",
+    "electrocution",
+    "electric shock",
+    "sparking wire",
+    "sparks",
+]
 HIGH_TERMS = ["no water", "water not", "broken door", "door jammed", "electrical", "short circuit", "theft", "harassment", "injured", "medical", "overflowing toilet", "sewage"]
 LOW_TERMS = ["suggestion", "feedback", "request", "information", "enquiry"]
 
@@ -123,12 +145,15 @@ def classify_text(text: str, vision_labels: list[str] | None = None) -> Classifi
 
     # Critical hazards must be escalated even when the category rules are uncertain.
     if severity == "Critical":
-        if any(term in urgency_text for term in ["fire", "smoke", "sparking wire", "electrocution"]):
+        if any(term in urgency_text for term in ["fire", "smoke", "sparking wire", "sparks", "electrocution", "electric shock"]):
             category = "Security"
             subcategory = "Fire / smoke or electrical safety emergency"
-        elif any(term in urgency_text for term in ["unconscious", "breathing difficulty", "chest pain", "serious injury", "bleeding heavily"]):
+        elif any(term in urgency_text for term in ["unconscious", "breathing difficulty", "not breathing", "cannot breathe", "can't breathe", "chest pain", "heart attack", "serious injury", "bleeding heavily", "heavy bleeding", "severe bleeding"]):
             category = "Medical Assistance"
             subcategory = "Medical emergency"
+        elif any(term in urgency_text for term in ["violence", "weapon", "assault", "bomb"]):
+            category = "Security"
+            subcategory = "Immediate security emergency"
         department = "Railway Emergency Control / Relevant Safety Team"
 
     summary = f"{subcategory} reported under {category}. Suggested department: {department}."

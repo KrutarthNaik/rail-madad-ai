@@ -15,9 +15,11 @@ class Settings:
     enable_clip: bool = os.getenv("ENABLE_CLIP", "false").lower() == "true"
     clip_model_id: str = os.getenv("CLIP_MODEL_ID", "openai/clip-vit-base-patch32")
     enable_whisper: bool = os.getenv("ENABLE_WHISPER", "false").lower() == "true"
-    whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "small")
+    whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "base")
     enable_ocr: bool = os.getenv("ENABLE_OCR", "true").lower() == "true"
+    tesseract_cmd: str = os.getenv("TESSERACT_CMD", "").strip()
     enable_video_analysis: bool = os.getenv("ENABLE_VIDEO_ANALYSIS", "true").lower() == "true"
+    ai_local_files_only: bool = os.getenv("AI_LOCAL_FILES_ONLY", "true").lower() == "true"
     max_video_frames: int = int(os.getenv("MAX_VIDEO_FRAMES", "6"))
     max_ai_text_chars: int = int(os.getenv("MAX_AI_TEXT_CHARS", "12000"))
     ai_review_threshold: float = float(os.getenv("AI_REVIEW_THRESHOLD", "0.65"))

@@ -146,15 +146,20 @@ Copy `.env.example` to `.env` and choose the capabilities you want:
 
 ```dotenv
 ENABLE_CLIP=true
+CLIP_MODEL_ID=openai/clip-vit-base-patch32
 ENABLE_WHISPER=true
+WHISPER_MODEL_SIZE=base
 ENABLE_OCR=true
+TESSERACT_CMD=
 ENABLE_VIDEO_ANALYSIS=true
+AI_LOCAL_FILES_ONLY=true
 ```
 
-- **CLIP:** Uses `openai/clip-vit-base-patch32` for zero-shot image labels. Weights must already be available locally; runtime downloads are disabled. A GPU is not required, but inference may be slower on CPU.
-- **Whisper:** Uses `faster-whisper` to translate supported multilingual speech into English for baseline classification. Model weights must already be available locally; runtime downloads are disabled. The model is loaded lazily and reused within the process.
-- **OCR:** Uses `pytesseract` as a Python wrapper; the Tesseract system executable is also required.
-- **Video:** OpenCV samples a small number of frames and sends sampled frames to the optional CLIP model. This prototype does not understand every frame or guarantee event detection.
+- **CLIP:** Uses `openai/clip-vit-base-patch32` for zero-shot image labels over decoded pixel data. Weights must already be available locally (`AI_LOCAL_FILES_ONLY=true` disables runtime downloads). Pre-cache once while online: `python -c "from transformers import CLIPModel, CLIPProcessor; CLIPProcessor.from_pretrained('openai/clip-vit-base-patch32'); CLIPModel.from_pretrained('openai/clip-vit-base-patch32')"`.
+- **Whisper:** Uses `faster-whisper` (`base` multilingual model by default on CPU `int8`) to translate supported speech into English for baseline classification. Pre-cache once while online: `python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8')"`.
+- **OCR:** Uses `pytesseract` with EXIF rotation correction and grayscale autocontrast; install the Tesseract system executable and ensure `tesseract` is on `PATH` (or set `TESSERACT_CMD`).
+- **Video:** OpenCV samples up to `MAX_VIDEO_FRAMES` interior representative frames, deduplicates near-identical frames, and sends sampled frames to CLIP/OCR.
+- **Smoke test:** Run `.venv\Scripts\python scripts\smoke_test_ai_inference.py` (pass `--image`, `--audio`, `--video`, or `--require-real-models`) to verify which modalities execute real inference vs fallback on your machine.
 
 If an optional package, local model, system dependency, or media decoder is unavailable, the service records a processing note and continues where possible. Passengers can review the extracted text and suggested category, severity, department, and summary before submitting. Confidence values are rule-based triage signals, not measured model accuracy; uncertain predictions are marked for human review.
 
