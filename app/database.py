@@ -179,3 +179,33 @@ def migrate_incident_grouping_schema() -> None:
         indexes = {index["name"] for index in inspect(connection).get_indexes("complaints")}
         if "ix_complaints_incident_group_id" not in indexes:
             connection.execute(text("CREATE INDEX ix_complaints_incident_group_id ON complaints (incident_group_id)"))
+
+
+def migrate_verified_resolution_schema() -> None:
+    """Add verified resolution columns and history table without touching existing records."""
+    from app.models import ComplaintResolutionRecord
+
+    ComplaintResolutionRecord.__table__.create(bind=engine, checkfirst=True)
+    inspector = inspect(engine)
+    complaint_columns = {column["name"] for column in inspector.get_columns("complaints")}
+    attachment_columns = {column["name"] for column in inspector.get_columns("complaint_attachments")}
+    with engine.begin() as connection:
+        for col_name, ddl in (
+            ("resolution_note", "TEXT"),
+            ("resolved_by", "VARCHAR(120)"),
+            ("resolved_at", "TIMESTAMP"),
+            ("resolution_cycle", "INTEGER NOT NULL DEFAULT 0"),
+            ("passenger_confirmation_status", "VARCHAR(30)"),
+            ("passenger_confirmed_at", "TIMESTAMP"),
+            ("passenger_rejection_reason", "VARCHAR(500)"),
+            ("reopen_count", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col_name not in complaint_columns:
+                connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {col_name} {ddl}"))
+        for col_name, ddl in (
+            ("attachment_kind", "VARCHAR(30) NOT NULL DEFAULT 'complaint'"),
+            ("uploaded_by", "VARCHAR(120)"),
+            ("resolution_cycle", "INTEGER"),
+        ):
+            if col_name not in attachment_columns:
+                connection.execute(text(f"ALTER TABLE complaint_attachments ADD COLUMN {col_name} {ddl}"))

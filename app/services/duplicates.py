@@ -13,7 +13,15 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import AuditLog, Complaint, ComplaintDuplicateSuggestion, ComplaintStatusHistory, IncidentGroup
+from app.models import (
+    AuditLog,
+    Complaint,
+    ComplaintAttachment,
+    ComplaintDuplicateSuggestion,
+    ComplaintResolutionRecord,
+    ComplaintStatusHistory,
+    IncidentGroup,
+)
 from app.services.notifications import add_notification
 from app.services.sla import as_utc
 
@@ -458,6 +466,8 @@ def sync_incident_group_on_status_change(
     *,
     propagate: bool = True,
     now: datetime | None = None,
+    resolution_note: str | None = None,
+    shared_resolution_attachments: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Propagate shared forward progress/resolution to linked complaints; keep reopen/close independent."""
     if complaint.incident_group_id is None:
@@ -480,12 +490,46 @@ def sync_incident_group_on_status_change(
                 sibling.status = "Resolved"
                 sibling.human_reviewed = True
                 sibling.updated_at = as_of
+                sibling.resolution_cycle = (sibling.resolution_cycle or 0) + 1
+                sibling_note = (
+                    (resolution_note or "").strip()
+                    or f"Resolved via linked incident {group.incident_id} ({complaint.complaint_id})."
+                )
+                sibling.resolution_note = sibling_note
+                sibling.resolved_by = actor_username
+                sibling.resolved_at = as_of
+                sibling.passenger_confirmation_status = "pending"
+                sibling.passenger_confirmed_at = None
+                sibling.passenger_rejection_reason = None
+                db.add(ComplaintResolutionRecord(
+                    complaint_pk=sibling.id,
+                    cycle=sibling.resolution_cycle,
+                    resolved_by=actor_username,
+                    resolution_note=sibling_note,
+                    resolved_at=as_of,
+                    confirmation_status="pending",
+                    via_incident_id=group.incident_id,
+                ))
+                for item in shared_resolution_attachments or ():
+                    if str(item["storage_path"]).startswith("vercel-blob:"):
+                        continue
+                    db.add(ComplaintAttachment(
+                        complaint_pk=sibling.id,
+                        filename=item["filename"],
+                        media_type=item["media_type"],
+                        content_type=item["content_type"],
+                        size_bytes=item["size_bytes"],
+                        storage_path=item["storage_path"],
+                        attachment_kind="resolution",
+                        uploaded_by=actor_username,
+                        resolution_cycle=sibling.resolution_cycle,
+                    ))
                 db.add(ComplaintStatusHistory(
                     complaint_pk=sibling.id,
                     from_status=prev,
                     to_status="Resolved",
                     actor_username=actor_username,
-                    note=f"Resolved via linked incident {group.incident_id} ({complaint.complaint_id}).",
+                    note=f"Resolved via linked incident {group.incident_id} ({complaint.complaint_id}): {sibling_note}"[:240],
                     created_at=as_of,
                 ))
                 add_notification(
@@ -493,7 +537,7 @@ def sync_incident_group_on_status_change(
                     sibling,
                     "resolved",
                     "Complaint resolved",
-                    f"Complaint {sibling.complaint_id} status: Resolved (shared incident {group.incident_id}).",
+                    f"Complaint {sibling.complaint_id} was marked Resolved (shared incident {group.incident_id}). Please confirm or reject the resolution.",
                     passenger=True,
                 )
                 db.add(AuditLog(

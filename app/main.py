@@ -17,9 +17,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import case, or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_sla_schema
-from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintStatusHistory, IncidentGroup, InAppNotification, PassengerUser, SLAPolicy, StaffUser
-from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, PassengerReopenIn, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_sla_schema, migrate_verified_resolution_schema
+from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, PassengerUser, SLAPolicy, StaffUser
+from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
@@ -69,6 +69,7 @@ STATUS_PROGRESS = {
 }
 ALLOWED_CATEGORIES = set(CATEGORY_RULES.keys()) | {"Other"}
 SEVERITY_PRIORITY = {"Critical": 100, "High": 80, "Medium": 50, "Low": 20}
+SENSITIVE_NO_PHOTO_CATEGORIES = {"Medical Assistance", "Security", "Staff Behaviour"}
 
 
 @asynccontextmanager
@@ -81,6 +82,7 @@ async def lifespan(app: FastAPI):
     migrate_hitl_correction_schema()
     migrate_sla_schema()
     migrate_incident_grouping_schema()
+    migrate_verified_resolution_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -619,6 +621,12 @@ def _serialize_complaint_attachments(complaint: Complaint) -> list[ComplaintAtta
     return [ComplaintAttachmentOut(id=0, filename=filename, media_type=media_type, content_type=content_type, size_bytes=size_bytes)]
 
 
+def _resolution_history_for(db: Session, complaint_pk: int) -> list[ComplaintResolutionRecord]:
+    return db.query(ComplaintResolutionRecord).filter(
+        ComplaintResolutionRecord.complaint_pk == complaint_pk,
+    ).order_by(ComplaintResolutionRecord.cycle.asc(), ComplaintResolutionRecord.id.asc()).all()
+
+
 def _serialize_complaint_out(
     complaint: Complaint,
     *,
@@ -640,6 +648,16 @@ def _serialize_complaint_out(
     sla_info = compute_sla_fields(complaint, now=now)
     for key, value in sla_info.items():
         setattr(out, key, value)
+    if db is not None:
+        out.resolution_history = [
+            ComplaintResolutionOut.model_validate(item)
+            for item in _resolution_history_for(db, complaint.id)
+        ]
+    if complaint.category in SENSITIVE_NO_PHOTO_CATEGORIES:
+        out.resolution_evidence_optional_reason = (
+            "Visual proof is optional and never required for sensitive categories "
+            "(Medical Assistance, Security, Staff Behaviour)."
+        )
     if db is not None and complaint.incident_group_id is not None:
         out.incident_group = build_incident_group_summary(
             db,
@@ -655,6 +673,207 @@ def _serialize_complaint_out(
             ),
         ).count()
     return out
+
+
+def _build_tracking_out(complaint: Complaint, db: Session, *, include_complaint_ids: bool = False) -> dict[str, Any]:
+    history = db.query(ComplaintStatusHistory).filter(
+        ComplaintStatusHistory.complaint_pk == complaint.id,
+    ).order_by(ComplaintStatusHistory.created_at.asc(), ComplaintStatusHistory.id.asc()).all()
+    return {
+        "complaint_id": complaint.complaint_id,
+        "category": complaint.category,
+        "severity": complaint.severity,
+        "department": complaint.department,
+        "status": complaint.status,
+        "assigned_to": complaint.assigned_to,
+        "progress_percent": STATUS_PROGRESS.get(complaint.status, 0),
+        "status_history": history,
+        "attachments": _serialize_complaint_attachments(complaint),
+        **compute_sla_fields(complaint),
+        "incident_group": build_incident_group_summary(
+            db,
+            complaint.incident_group_id,
+            include_complaint_ids=include_complaint_ids,
+        ),
+        "resolution_note": complaint.resolution_note,
+        "resolved_by": complaint.resolved_by,
+        "resolved_at": complaint.resolved_at,
+        "resolution_cycle": complaint.resolution_cycle or 0,
+        "passenger_confirmation_status": complaint.passenger_confirmation_status,
+        "passenger_confirmed_at": complaint.passenger_confirmed_at,
+        "passenger_rejection_reason": complaint.passenger_rejection_reason,
+        "reopen_count": complaint.reopen_count or 0,
+        "resolution_history": _resolution_history_for(db, complaint.id),
+        "feedback": complaint.passenger_feedback,
+        "feedback_sentiment": complaint.feedback_sentiment,
+        "created_at": complaint.created_at,
+        "updated_at": complaint.updated_at,
+    }
+
+
+async def _save_staff_resolution_uploads(
+    complaint: Complaint,
+    files: list[UploadFile] | None,
+) -> list[dict[str, Any]]:
+    uploads = [item for item in (files or []) if item and item.filename]
+    if not uploads:
+        return []
+    if len(uploads) > MAX_ATTACHMENTS:
+        raise HTTPException(400, f"Choose no more than {MAX_ATTACHMENTS} resolution attachments.")
+    if settings.vercel_deployment and not settings.blob_store_id:
+        raise HTTPException(503, "Persistent media storage is not configured for this deployment")
+
+    max_total_bytes = settings.max_upload_mb * 1024 * 1024
+    total_bytes = 0
+    validated: list[dict[str, Any]] = []
+    for upload in uploads:
+        remaining = max_total_bytes - total_bytes
+        content = await upload.read(remaining + 1)
+        if len(content) > remaining:
+            raise HTTPException(413, f"Combined attachment size exceeds the {settings.max_upload_mb} MB upload limit.")
+        media_type, content_type = validate_upload(upload.filename, content, max_total_bytes)
+        filename = Path(upload.filename.replace("\\", "/")).name[:255]
+        validated.append({
+            "filename": filename,
+            "media_type": media_type,
+            "content_type": content_type,
+            "size_bytes": len(content),
+            "content": content,
+        })
+        total_bytes += len(content)
+
+    saved: list[dict[str, Any]] = []
+    if settings.vercel_deployment:
+        try:
+            from vercel import blob
+            for item in validated:
+                ext = Path(item["filename"]).suffix.lower()
+                blob_result = await blob.put_blob(
+                    f"complaints/{complaint.complaint_id}/resolution/{uuid4().hex}{ext}",
+                    item["content"],
+                    access="private",
+                    content_type=item["content_type"],
+                )
+                saved.append({
+                    "filename": item["filename"],
+                    "media_type": item["media_type"],
+                    "content_type": item["content_type"],
+                    "size_bytes": item["size_bytes"],
+                    "storage_path": "vercel-blob:" + blob_result.pathname,
+                })
+        except Exception as exc:
+            raise HTTPException(502, f"Private media storage failed ({type(exc).__name__}). Resolution was not saved.") from exc
+        return saved
+
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    written_paths: list[Path] = []
+    try:
+        for item in validated:
+            ext = Path(item["filename"]).suffix.lower()
+            target_path = settings.upload_dir / f"res-{uuid4().hex}{ext}"
+            target_path.write_bytes(item["content"])
+            written_paths.append(target_path)
+            saved.append({
+                "filename": item["filename"],
+                "media_type": item["media_type"],
+                "content_type": item["content_type"],
+                "size_bytes": item["size_bytes"],
+                "storage_path": str(target_path),
+            })
+    except OSError as exc:
+        for path in written_paths:
+            path.unlink(missing_ok=True)
+        raise HTTPException(500, "Resolution attachment could not be stored. Please try again.") from exc
+    return saved
+
+
+def _apply_verified_resolution(
+    db: Session,
+    complaint: Complaint,
+    actor_username: str,
+    resolution_note: str,
+    *,
+    human_reviewed: bool = True,
+    propagate_to_incident: bool = True,
+    saved_attachments: list[dict[str, Any]] | None = None,
+    now: datetime | None = None,
+) -> Complaint:
+    as_of = now or datetime.now(timezone.utc)
+    previous_status = complaint.status
+    next_cycle = (complaint.resolution_cycle or 0) + 1
+    clean_note = resolution_note.strip()
+
+    complaint.status = "Resolved"
+    complaint.human_reviewed = human_reviewed
+    complaint.resolution_note = clean_note
+    complaint.resolved_by = actor_username
+    complaint.resolved_at = as_of
+    complaint.resolution_cycle = next_cycle
+    complaint.passenger_confirmation_status = "pending"
+    complaint.passenger_confirmed_at = None
+    complaint.passenger_rejection_reason = None
+    complaint.updated_at = as_of
+
+    db.add(ComplaintResolutionRecord(
+        complaint_pk=complaint.id,
+        cycle=next_cycle,
+        resolved_by=actor_username,
+        resolution_note=clean_note,
+        resolved_at=as_of,
+        confirmation_status="pending",
+    ))
+    for item in saved_attachments or ():
+        db.add(ComplaintAttachment(
+            complaint_pk=complaint.id,
+            filename=item["filename"],
+            media_type=item["media_type"],
+            content_type=item["content_type"],
+            size_bytes=item["size_bytes"],
+            storage_path=item["storage_path"],
+            attachment_kind="resolution",
+            uploaded_by=actor_username,
+            resolution_cycle=next_cycle,
+        ))
+    db.add(ComplaintStatusHistory(
+        complaint_pk=complaint.id,
+        from_status=previous_status,
+        to_status="Resolved",
+        actor_username=actor_username,
+        note=clean_note[:240],
+        created_at=as_of,
+    ))
+    db.add(AuditLog(
+        actor=actor_username,
+        action="complaint_resolved",
+        complaint_id=complaint.complaint_id,
+        details=json.dumps({
+            "from_status": previous_status,
+            "resolution_cycle": next_cycle,
+            "evidence_count": len(saved_attachments or ()),
+            "note": clean_note[:240],
+        }),
+        created_at=as_of,
+    ))
+    add_notification(
+        db,
+        complaint,
+        "resolved",
+        "Complaint resolved",
+        f"Complaint {complaint.complaint_id} was marked Resolved: {clean_note[:160]}. Please accept or reject the resolution.",
+        passenger=True,
+    )
+    sync_incident_group_on_status_change(
+        db,
+        complaint,
+        previous_status,
+        "Resolved",
+        actor_username,
+        propagate=propagate_to_incident,
+        now=as_of,
+        resolution_note=clean_note,
+        shared_resolution_attachments=saved_attachments,
+    )
+    return complaint
 
 
 def _redact_pii(text: str | None) -> str:
@@ -792,28 +1011,7 @@ def list_complaints(
 def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get_db)):
     identity_type, _ = current_identity(request, db)
     complaint = _get_authorized_complaint(complaint_id, request, db)
-    history = db.query(ComplaintStatusHistory).filter(
-        ComplaintStatusHistory.complaint_pk == complaint.id,
-    ).order_by(ComplaintStatusHistory.created_at.asc(), ComplaintStatusHistory.id.asc()).all()
-    return {
-        "complaint_id": complaint.complaint_id,
-        "category": complaint.category,
-        "severity": complaint.severity,
-        "department": complaint.department,
-        "status": complaint.status,
-        "assigned_to": complaint.assigned_to,
-        "progress_percent": STATUS_PROGRESS.get(complaint.status, 0),
-        "status_history": history,
-        "attachments": _serialize_complaint_attachments(complaint),
-        **compute_sla_fields(complaint),
-        "incident_group": build_incident_group_summary(
-            db,
-            complaint.incident_group_id,
-            include_complaint_ids=(identity_type == "staff"),
-        ),
-        "created_at": complaint.created_at,
-        "updated_at": complaint.updated_at,
-    }
+    return _build_tracking_out(complaint, db, include_complaint_ids=(identity_type == "staff"))
 
 
 @app.api_route("/api/complaints/{complaint_id}/attachments/{attachment_id}", methods=["GET", "HEAD"])
@@ -902,6 +1100,49 @@ async def get_complaint_attachment(
     return StreamingResponse(iter_file_range(local_path, start, length), status_code=status_code, media_type=content_type, headers=headers)
 
 
+def _validate_resolution_transition(complaint: Complaint, actor: StaffUser, resolution_note: str | None) -> str:
+    if actor.role == "staff" and complaint.assigned_to != actor.username:
+        raise HTTPException(403, "Staff can update only complaints assigned to their account")
+    if complaint.status == "Resolved":
+        raise HTTPException(409, "Complaint is already resolved and awaiting passenger confirmation.")
+    if "Resolved" not in STATUS_TRANSITIONS.get(complaint.status, set()):
+        allowed = ", ".join(sorted(STATUS_TRANSITIONS.get(complaint.status, set()))) or "no further transitions"
+        raise HTTPException(409, f"Cannot resolve complaint from {complaint.status}. Allowed next statuses: {allowed}.")
+    clean_note = (resolution_note or "").strip()
+    if len(clean_note) < 5:
+        raise HTTPException(422, "Provide a meaningful resolution note (at least 5 characters) before resolving.")
+    return clean_note
+
+
+@app.post("/api/complaints/{complaint_id}/resolve", response_model=ComplaintOut)
+async def resolve_complaint(
+    complaint_id: str,
+    request: Request,
+    resolution_note: str = Form(default=""),
+    propagate_to_incident: bool = Form(default=True),
+    files: list[UploadFile] | None = File(default=None),
+    db: Session = Depends(get_db),
+):
+    actor = require_roles(request, db, "admin", "staff")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if not complaint:
+        raise HTTPException(404, "Complaint not found")
+    clean_note = _validate_resolution_transition(complaint, actor, resolution_note)
+    saved_attachments = await _save_staff_resolution_uploads(complaint, files)
+    _apply_verified_resolution(
+        db,
+        complaint,
+        actor.username,
+        clean_note,
+        human_reviewed=True,
+        propagate_to_incident=propagate_to_incident,
+        saved_attachments=saved_attachments,
+    )
+    db.commit()
+    db.refresh(complaint)
+    return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
+
+
 @app.patch("/api/complaints/{complaint_id}/status", response_model=ComplaintOut)
 def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db: Session = Depends(get_db)):
     actor = require_roles(request, db, "admin", "staff")
@@ -913,6 +1154,21 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
     if actor.role == "staff" and complaint.assigned_to != actor.username:
         raise HTTPException(403, "Staff can update only complaints assigned to their account")
     previous_status = complaint.status
+    if payload.status == "Resolved":
+        clean_note = _validate_resolution_transition(complaint, actor, payload.resolution_note)
+        _apply_verified_resolution(
+            db,
+            complaint,
+            actor.username,
+            clean_note,
+            human_reviewed=payload.human_reviewed,
+            propagate_to_incident=payload.propagate_to_incident,
+        )
+        db.commit()
+        db.refresh(complaint)
+        return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
+    if previous_status == "Resolved" and payload.status == "Closed" and complaint.passenger_confirmation_status == "pending":
+        raise HTTPException(409, "Passenger confirmation is required before closing this complaint.")
     if payload.status == "Assigned" and payload.status != previous_status and complaint.assigned_to is None:
         raise HTTPException(409, "Assign an eligible staff member before marking this complaint as Assigned.")
     if payload.status != previous_status and payload.status not in STATUS_TRANSITIONS.get(previous_status, set()):
@@ -927,9 +1183,7 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
             complaint_pk=complaint.id, from_status=previous_status, to_status=payload.status,
             actor_username=actor.username,
         ))
-        event = "resolved" if payload.status == "Resolved" else "updated"
-        title = "Complaint resolved" if event == "resolved" else "Complaint status updated"
-        add_notification(db, complaint, event, title, f"Complaint {complaint.complaint_id} status: {payload.status}.", passenger=True)
+        add_notification(db, complaint, "updated", "Complaint status updated", f"Complaint {complaint.complaint_id} status: {payload.status}.", passenger=True)
         if payload.status == "Escalated":
             notify_staff_of_escalation(db, complaint)
         sync_incident_group_on_status_change(
@@ -945,42 +1199,107 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
     return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
 
 
-@app.post("/api/complaints/{complaint_id}/reopen", response_model=ComplaintTrackingOut)
-def reopen_complaint(complaint_id: str, payload: PassengerReopenIn, request: Request, db: Session = Depends(get_db)):
-    passenger = require_passenger(request, db)
-    complaint = db.query(Complaint).filter(
-        Complaint.complaint_id == complaint_id,
-        Complaint.passenger_user_id == passenger.id,
-    ).first()
-    if complaint is None:
-        raise HTTPException(404, "Complaint not found")
+def _process_passenger_resolution_response(
+    db: Session,
+    complaint: Complaint,
+    passenger_email: str,
+    *,
+    accepted: bool,
+    reason: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
     if complaint.status != "Resolved":
-        raise HTTPException(409, "Only resolved complaints can be reopened.")
-    reason = payload.reason.strip()
-    if len(reason) < 3:
-        raise HTTPException(422, "Provide a short reason for reopening the complaint.")
+        raise HTTPException(409, "Only resolved complaints awaiting confirmation can be confirmed or reopened.")
+    if complaint.passenger_confirmation_status in ("accepted", "rejected"):
+        raise HTTPException(409, "This resolution has already been responded to by the passenger.")
 
-    now = datetime.now(timezone.utc)
-    previous_status = complaint.status
+    as_of = now or datetime.now(timezone.utc)
+    latest_record = db.query(ComplaintResolutionRecord).filter(
+        ComplaintResolutionRecord.complaint_pk == complaint.id,
+        ComplaintResolutionRecord.cycle == (complaint.resolution_cycle or 0),
+    ).order_by(ComplaintResolutionRecord.id.desc()).first()
+    if latest_record is None:
+        latest_record = db.query(ComplaintResolutionRecord).filter(
+            ComplaintResolutionRecord.complaint_pk == complaint.id,
+        ).order_by(ComplaintResolutionRecord.cycle.desc(), ComplaintResolutionRecord.id.desc()).first()
+
+    if accepted:
+        complaint.status = "Closed"
+        complaint.passenger_confirmation_status = "accepted"
+        complaint.passenger_confirmed_at = as_of
+        complaint.passenger_rejection_reason = None
+        complaint.updated_at = as_of
+        if latest_record is not None:
+            latest_record.confirmation_status = "accepted"
+            latest_record.confirmed_by = passenger_email
+            latest_record.confirmed_at = as_of
+        db.add(ComplaintStatusHistory(
+            complaint_pk=complaint.id,
+            from_status="Resolved",
+            to_status="Closed",
+            actor_username=passenger_email,
+            note="Resolution accepted by passenger.",
+            created_at=as_of,
+        ))
+        sync_incident_group_on_status_change(
+            db,
+            complaint,
+            "Resolved",
+            "Closed",
+            passenger_email,
+            propagate=False,
+            now=as_of,
+        )
+        db.add(AuditLog(
+            actor=passenger_email,
+            action="complaint_resolution_accepted",
+            complaint_id=complaint.complaint_id,
+            details=json.dumps({"resolution_cycle": complaint.resolution_cycle or 0}),
+            created_at=as_of,
+        ))
+        db.commit()
+        db.refresh(complaint)
+        return _build_tracking_out(complaint, db, include_complaint_ids=False)
+
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 5:
+        raise HTTPException(422, "Provide a short reason (at least 5 characters) when rejecting a resolution.")
+
     complaint.status = "In Progress"
-    complaint.updated_at = now
-    note = f"Reopened by passenger: {reason}"[:240]
+    complaint.reopen_count = (complaint.reopen_count or 0) + 1
+    complaint.manual_review_required = True
+    complaint.passenger_confirmation_status = "rejected"
+    complaint.passenger_confirmed_at = as_of
+    complaint.passenger_rejection_reason = clean_reason
+    complaint.updated_at = as_of
+
+    policy = get_sla_policy(db)
+    complaint.sla_deadline = calculate_sla_deadline(as_of, complaint.severity, policy)
+    complaint.sla_escalated_at = None
+    complaint.sla_escalation_reason = None
+
+    if latest_record is not None:
+        latest_record.confirmation_status = "rejected"
+        latest_record.confirmed_by = passenger_email
+        latest_record.confirmed_at = as_of
+        latest_record.rejection_reason = clean_reason
+
     db.add(ComplaintStatusHistory(
         complaint_pk=complaint.id,
-        from_status=previous_status,
+        from_status="Resolved",
         to_status="In Progress",
-        actor_username=passenger.email,
-        note=note,
-        created_at=now,
+        actor_username=passenger_email,
+        note=f"Reopened by passenger: {clean_reason}"[:240],
+        created_at=as_of,
     ))
     sync_incident_group_on_status_change(
         db,
         complaint,
-        previous_status,
+        "Resolved",
         "In Progress",
-        passenger.email,
+        passenger_email,
         propagate=False,
-        now=now,
+        now=as_of,
     )
     notify_targets = {row[0] for row in db.query(StaffUser.username).filter(StaffUser.enabled.is_(True), StaffUser.role == "admin").all()}
     if complaint.assigned_to:
@@ -991,36 +1310,65 @@ def reopen_complaint(complaint_id: str, payload: PassengerReopenIn, request: Req
             complaint,
             "reopened",
             "Complaint reopened by passenger",
-            f"Complaint {complaint.complaint_id} was reopened by the passenger.",
+            f"Complaint {complaint.complaint_id} was rejected and reopened by passenger: {clean_reason[:120]}",
             staff_username=username,
         )
     db.add(AuditLog(
-        actor=passenger.email,
+        actor=passenger_email,
         action="complaint_reopened_by_passenger",
         complaint_id=complaint.complaint_id,
-        details=json.dumps({"reason": reason}),
-        created_at=now,
+        details=json.dumps({
+            "reason": clean_reason,
+            "resolution_cycle": complaint.resolution_cycle or 0,
+            "reopen_count": complaint.reopen_count,
+            "sla_deadline": complaint.sla_deadline.isoformat(),
+        }),
+        created_at=as_of,
     ))
     db.commit()
     db.refresh(complaint)
-    history = db.query(ComplaintStatusHistory).filter(
-        ComplaintStatusHistory.complaint_pk == complaint.id,
-    ).order_by(ComplaintStatusHistory.created_at.asc(), ComplaintStatusHistory.id.asc()).all()
-    return {
-        "complaint_id": complaint.complaint_id,
-        "category": complaint.category,
-        "severity": complaint.severity,
-        "department": complaint.department,
-        "status": complaint.status,
-        "assigned_to": complaint.assigned_to,
-        "progress_percent": STATUS_PROGRESS.get(complaint.status, 0),
-        "status_history": history,
-        "attachments": _serialize_complaint_attachments(complaint),
-        **compute_sla_fields(complaint),
-        "incident_group": build_incident_group_summary(db, complaint.incident_group_id, include_complaint_ids=False),
-        "created_at": complaint.created_at,
-        "updated_at": complaint.updated_at,
-    }
+    return _build_tracking_out(complaint, db, include_complaint_ids=False)
+
+
+@app.post("/api/complaints/{complaint_id}/confirm-resolution", response_model=ComplaintTrackingOut)
+def confirm_complaint_resolution(
+    complaint_id: str,
+    payload: ResolutionConfirmationIn,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    passenger = require_passenger(request, db)
+    complaint = db.query(Complaint).filter(
+        Complaint.complaint_id == complaint_id,
+        Complaint.passenger_user_id == passenger.id,
+    ).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    return _process_passenger_resolution_response(
+        db,
+        complaint,
+        passenger.email,
+        accepted=payload.accepted,
+        reason=payload.reason,
+    )
+
+
+@app.post("/api/complaints/{complaint_id}/reopen", response_model=ComplaintTrackingOut)
+def reopen_complaint(complaint_id: str, payload: PassengerReopenIn, request: Request, db: Session = Depends(get_db)):
+    passenger = require_passenger(request, db)
+    complaint = db.query(Complaint).filter(
+        Complaint.complaint_id == complaint_id,
+        Complaint.passenger_user_id == passenger.id,
+    ).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    return _process_passenger_resolution_response(
+        db,
+        complaint,
+        passenger.email,
+        accepted=False,
+        reason=payload.reason,
+    )
 
 
 @app.get("/api/complaints/{complaint_id}/duplicates")
@@ -1379,10 +1727,18 @@ def submit_feedback(complaint_id: str, payload: FeedbackIn, request: Request, db
     complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id, Complaint.passenger_user_id == passenger.id).first()
     if not complaint:
         raise HTTPException(404, "Complaint not found")
+    if complaint.status != "Closed":
+        raise HTTPException(409, "Accept and close the resolved complaint before submitting feedback.")
     complaint.passenger_feedback = payload.feedback
     complaint.feedback_sentiment = sentiment_of(payload.feedback)
+    complaint.updated_at = datetime.now(timezone.utc)
     db.commit()
-    return {"complaint_id": complaint_id, "sentiment": complaint.feedback_sentiment, "message": "Feedback saved"}
+    return {
+        "complaint_id": complaint_id,
+        "sentiment": complaint.feedback_sentiment,
+        "feedback": complaint.passenger_feedback,
+        "message": "Feedback saved",
+    }
 
 
 @app.get("/api/analytics")

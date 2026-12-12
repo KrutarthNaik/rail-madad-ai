@@ -108,14 +108,14 @@ function openImagePreviewDialog(url, downloadUrl, filename) {
   else dialog.setAttribute('open', 'open');
 }
 
-function renderEvidenceViewer(complaintId, attachments = []) {
-  if (!attachments || !attachments.length) {
-    return '<div class="evidence-section"><div class="evidence-head"><strong>Attached evidence</strong><small>None attached</small></div></div>';
-  }
-  const cards = attachments.map(att => {
+function renderEvidenceCards(complaintId, attachments = []) {
+  return attachments.map(att => {
     const url = attachmentUrl(complaintId, att.id, false);
     const dlUrl = attachmentUrl(complaintId, att.id, true);
     const kind = att.media_type === 'image' || att.media_type === 'video' || att.media_type === 'audio' ? att.media_type : 'file';
+    const roleBadge = att.attachment_kind === 'resolution'
+      ? `<span class="evidence-badge resolution">RESOLUTION${att.resolution_cycle ? ` #${Number(att.resolution_cycle)}` : ''}</span>`
+      : '';
     let mediaHtml = '<p class="micro-copy">Preview unavailable for this format; use Download.</p>';
     if (kind === 'image') {
       mediaHtml = `<img class="evidence-thumb" src="${escapeHtml(url)}" alt="Evidence: ${escapeHtml(att.filename)}" loading="lazy" data-evidence-media />`;
@@ -126,13 +126,60 @@ function renderEvidenceViewer(complaintId, attachments = []) {
     }
     const previewBtn = kind === 'image' ? `<button type="button" class="update-btn" data-evidence-preview="${escapeHtml(url)}" data-evidence-download-url="${escapeHtml(dlUrl)}" data-evidence-filename="${escapeHtml(att.filename)}">Preview</button>` : '';
     return `<div class="evidence-card" data-evidence-url="${escapeHtml(url)}">
-      <div class="evidence-card-top"><span class="evidence-badge">${escapeHtml(kind.toUpperCase())}</span><b title="${escapeHtml(att.filename)}">${escapeHtml(att.filename)}</b><small>${escapeHtml(formatBytes(att.size_bytes))}</small></div>
+      <div class="evidence-card-top"><span class="evidence-badge">${escapeHtml(kind.toUpperCase())}</span><b title="${escapeHtml(att.filename)}">${escapeHtml(att.filename)}</b>${roleBadge}<small>${escapeHtml(formatBytes(att.size_bytes))}</small></div>
       <div class="evidence-media">${mediaHtml}</div>
       <p class="evidence-status hidden" role="alert"></p>
       <div class="evidence-actions">${previewBtn}<button type="button" class="update-btn" data-evidence-download="${escapeHtml(dlUrl)}" data-evidence-filename="${escapeHtml(att.filename)}">Download</button></div>
     </div>`;
   }).join('');
-  return `<div class="evidence-section"><div class="evidence-head"><strong>Attached evidence</strong><small>${attachments.length} file${attachments.length === 1 ? '' : 's'}</small></div><div class="evidence-grid">${cards}</div></div>`;
+}
+
+function renderEvidenceViewer(complaintId, attachments = []) {
+  if (!attachments || !attachments.length) {
+    return '<div class="evidence-section"><div class="evidence-head"><strong>Attached evidence</strong><small>None attached</small></div></div>';
+  }
+  const originalFiles = attachments.filter(att => att.attachment_kind !== 'resolution');
+  const resolutionFiles = attachments.filter(att => att.attachment_kind === 'resolution');
+  const parts = [];
+  if (originalFiles.length) {
+    parts.push(`<div class="evidence-head"><strong>${resolutionFiles.length ? 'Original complaint evidence' : 'Attached evidence'}</strong><small>${originalFiles.length} file${originalFiles.length === 1 ? '' : 's'}</small></div><div class="evidence-grid">${renderEvidenceCards(complaintId, originalFiles)}</div>`);
+  }
+  if (resolutionFiles.length) {
+    parts.push(`<div class="evidence-head resolution-evidence-head"><strong>Resolution evidence (staff)</strong><small>${resolutionFiles.length} file${resolutionFiles.length === 1 ? '' : 's'}</small></div><div class="evidence-grid">${renderEvidenceCards(complaintId, resolutionFiles)}</div>`);
+  }
+  return `<div class="evidence-section">${parts.join('')}</div>`;
+}
+
+function renderResolutionHistory(item) {
+  const history = item.resolution_history || [];
+  if (!item.resolution_note && !history.length) return '';
+  const latestMeta = item.resolved_by
+    ? `<small>Resolved by <b>${escapeHtml(item.resolved_by)}</b>${item.resolved_at ? ` · ${escapeHtml(new Date(item.resolved_at).toLocaleString())}` : ''}${item.passenger_confirmation_status ? ` · Confirmation: <b>${escapeHtml(item.passenger_confirmation_status)}</b>` : ''}</small>`
+    : '';
+  const historyHtml = history.length > 1 || (history.length === 1 && history[0].rejection_reason)
+    ? `<div class="resolution-cycles">${history.map(rec => `<div class="resolution-cycle-item"><span><b>Cycle ${Number(rec.cycle)}</b> · ${escapeHtml(rec.resolved_by)} · ${escapeHtml(rec.resolution_note)}${rec.rejection_reason ? ` · <i>Rejected: ${escapeHtml(rec.rejection_reason)}</i>` : ''}</span><small>${escapeHtml(rec.confirmation_status)}</small></div>`).join('')}</div>`
+    : '';
+  return `<div class="resolution-summary"><strong>Resolution details${item.reopen_count ? ` (Reopened ${Number(item.reopen_count)}×)` : ''}</strong>${item.resolution_note ? `<p>${escapeHtml(item.resolution_note)}</p>` : ''}${latestMeta}${historyHtml}</div>`;
+}
+
+function renderStaffResolutionPanel(item) {
+  if (staffRole === 'viewer' || !['Under Review', 'In Progress', 'Escalated'].includes(item.status)) {
+    return '';
+  }
+  const optionalNote = item.resolution_evidence_optional_reason
+    ? escapeHtml(item.resolution_evidence_optional_reason)
+    : 'Resolution photographs or media are optional and validated securely.';
+  const groupToggle = item.incident_group
+    ? `<label class="hitl-downgrade-confirm"><input type="checkbox" name="propagate_to_incident" checked /> Propagate resolution to open complaints in ${escapeHtml(item.incident_group.incident_id)}</label>`
+    : '';
+  return `<form class="hitl-form resolve-form" data-resolve-form>
+    <strong>Verify &amp; resolve complaint</strong>
+    <label>Resolution note (required, min 5 characters)<textarea name="resolution_note" rows="2" required minlength="5" maxlength="2000" placeholder="Describe corrective action taken before asking passenger to confirm">${escapeHtml(item.resolution_note || '')}</textarea></label>
+    <label>Resolution evidence (optional photos/audio/video)<input type="file" name="files" multiple accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.avi,.mkv,.mp3,.wav,.m4a,.aac,.ogg" /></label>
+    <small class="micro-copy">${optionalNote}</small>
+    ${groupToggle}
+    <div class="hitl-form-actions"><button type="submit" class="btn btn-primary">Mark Resolved &amp; Request Confirmation</button><small class="micro-copy resolve-feedback"></small></div>
+  </form>`;
 }
 
 function bindEvidenceViewer(container) {
@@ -502,9 +549,12 @@ function renderComplaints(items) {
     const badges = [
       item.ai_corrected ? '<span class="hitl-badge corrected">AI corrected</span>' : '',
       (!item.human_reviewed && item.manual_review_required) ? '<span class="hitl-badge review">Needs review</span>' : '',
+      item.reopen_count > 0 ? `<span class="hitl-badge review">Reopened (${Number(item.reopen_count)})</span>` : '',
+      (item.status === 'Resolved' && item.passenger_confirmation_status === 'pending') ? '<span class="hitl-badge incident">Awaiting confirmation</span>' : '',
       item.incident_group ? `<span class="hitl-badge incident">${escapeHtml(item.incident_group.incident_id)} · ${item.incident_group.affected_passengers_count} pax</span>` : '',
       item.pending_duplicate_count > 0 ? `<span class="hitl-badge review">Duplicate? (${item.pending_duplicate_count})</span>` : '',
     ].filter(Boolean).join('');
+    const allowedNext = (transitions[item.status] || []).filter(s => !(item.status === 'Resolved' && item.passenger_confirmation_status === 'pending' && s === 'Closed'));
     return `<tr>
     <td>${escapeHtml(item.complaint_id)}</td>
     <td><b>${escapeHtml(item.category)}</b> ${badges}<br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span><div class="evidence-row-actions"><button type="button" class="evidence-toggle" data-toggle-details="${escapeHtml(item.complaint_id)}" data-toggle-label="${escapeHtml(toggleLabel)}" aria-expanded="false">${escapeHtml(toggleLabel)}</button></div></td>
@@ -512,7 +562,7 @@ function renderComplaints(items) {
     <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span>${renderSlaBadge(item) ? `<div class="sla-cell-meta">${renderSlaBadge(item)}${item.sla_escalated_at ? ' <span class="hitl-badge review">Auto-escalated</span>' : ''}</div>` : ''}</td>
     <td>${escapeHtml(item.department)}</td>
     <td>${staffRole === 'admin' ? `<select class="assignee-select" data-assignment-id="${escapeHtml(item.complaint_id)}"><option value="">Unassigned</option>${staffUsers.filter(user => user.role==='staff' && user.enabled && user.available && user.department===item.department).map(user => `<option value="${escapeHtml(user.username)}" ${user.username===item.assigned_to?'selected':''}>${escapeHtml(user.username)}</option>`).join('')}</select>` : escapeHtml(item.assigned_to || 'Unassigned')}</td>
-    <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}"><option value="${escapeHtml(item.status)}">${escapeHtml(item.status)}</option>${(transitions[item.status] || []).map(s => `<option>${escapeHtml(s)}</option>`).join('')}</select>`}</td>
+    <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}"><option value="${escapeHtml(item.status)}">${escapeHtml(item.status)}</option>${allowedNext.map(s => `<option>${escapeHtml(s)}</option>`).join('')}</select>`}</td>
     <td>${staffRole === 'viewer' ? '' : `<button class="update-btn" data-update-id="${escapeHtml(item.complaint_id)}">Save</button>`}</td>
   </tr>
   <tr class="complaint-detail-row hidden" data-detail-for="${escapeHtml(item.complaint_id)}"><td colspan="8"></td></tr>`;
@@ -533,9 +583,31 @@ function renderComplaints(items) {
         const slaLine = rowItem.sla_deadline
           ? `<p class="micro-copy"><b>SLA target:</b> ${escapeHtml(new Date(rowItem.sla_deadline).toLocaleString())} · ${renderSlaBadge(rowItem)}${rowItem.sla_escalation_reason ? ` · <b>Escalation reason:</b> ${escapeHtml(rowItem.sla_escalation_reason)}` : ''}</p>`
           : '';
-        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${slaLine}<div class="incident-detail-slot"><p class="micro-copy">Checking incident grouping and duplicate suggestions…</p></div>${renderCorrectionPanel(rowItem)}${evidenceHtml}</div>`;
+        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${slaLine}${renderResolutionHistory(rowItem)}<div class="incident-detail-slot"><p class="micro-copy">Checking incident grouping and duplicate suggestions…</p></div>${renderCorrectionPanel(rowItem)}${renderStaffResolutionPanel(rowItem)}${evidenceHtml}</div>`;
         bindEvidenceViewer(cell);
         loadComplaintDuplicates(rowItem.complaint_id, cell.querySelector('.incident-detail-slot'));
+        const resolveForm = cell.querySelector('[data-resolve-form]');
+        if (resolveForm) {
+          resolveForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const fd = new FormData(resolveForm);
+            const submitBtn = resolveForm.querySelector('button[type="submit"]');
+            const feedbackEl = resolveForm.querySelector('.resolve-feedback');
+            submitBtn.disabled = true;
+            feedbackEl.textContent = 'Saving verified resolution…';
+            try {
+              const propagateBox = resolveForm.querySelector('input[name="propagate_to_incident"]');
+              fd.set('propagate_to_incident', propagateBox && propagateBox.checked ? 'true' : 'false');
+              const res = await fetch(`/api/complaints/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: fd });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.detail || 'Could not resolve complaint');
+              await refreshDashboard();
+            } catch (error) {
+              feedbackEl.textContent = error.message;
+              submitBtn.disabled = false;
+            }
+          });
+        }
         const form = cell.querySelector('[data-correction-form]');
         if (form) {
           form.addEventListener('submit', async (event) => {
@@ -572,6 +644,16 @@ function renderComplaints(items) {
   tbody.querySelectorAll('[data-update-id]').forEach(button => button.addEventListener('click', async () => {
     const id = button.dataset.updateId;
     const select = tbody.querySelector(`[data-status-id="${CSS.escape(id)}"]`);
+    if (select && select.value === 'Resolved') {
+      const toggleBtn = tbody.querySelector(`[data-toggle-details="${CSS.escape(id)}"]`);
+      const detailRow = tbody.querySelector(`[data-detail-for="${CSS.escape(id)}"]`);
+      if (toggleBtn && detailRow && detailRow.classList.contains('hidden')) toggleBtn.click();
+      const noteInput = detailRow?.querySelector('[data-resolve-form] textarea[name="resolution_note"]');
+      const feedbackEl = detailRow?.querySelector('[data-resolve-form] .resolve-feedback');
+      if (feedbackEl) feedbackEl.textContent = 'Enter a resolution note and optionally attach proof before marking Resolved.';
+      noteInput?.focus();
+      return;
+    }
     button.disabled = true; button.textContent = '…';
     try {
       await api(`/api/complaints/${encodeURIComponent(id)}/status`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({status:select.value,human_reviewed:true})});
@@ -608,6 +690,10 @@ function renderAudit(items) {
       summary = `grouped <b>${escapeHtml(item.complaint_id || 'record')}</b> into <b>${escapeHtml(details.incident_id || 'incident')}</b>`;
     } else if (item.action === 'duplicate_suggestion_rejected') {
       summary = `rejected duplicate match for <b>${escapeHtml(item.complaint_id || 'record')}</b>`;
+    } else if (item.action === 'complaint_resolved') {
+      summary = `resolved <b>${escapeHtml(item.complaint_id || 'record')}</b> (cycle ${escapeHtml(String(details.resolution_cycle ?? 1))})`;
+    } else if (item.action === 'complaint_resolution_accepted') {
+      summary = `accepted resolution for <b>${escapeHtml(item.complaint_id || 'record')}</b>`;
     } else if (item.action === 'complaint_incident_resolution_propagated') {
       summary = `resolved linked complaint <b>${escapeHtml(item.complaint_id || 'record')}</b> via ${escapeHtml(details.incident_id || 'incident')}`;
     } else if (item.action === 'complaint_reopened_by_passenger') {
@@ -963,20 +1049,48 @@ async function renderTrackedComplaint(id) {
   const incidentHtml = item.incident_group
     ? `<div class="incident-box"><strong>Shared incident ${escapeHtml(item.incident_group.incident_id)} (${escapeHtml(item.incident_group.status)})</strong><small>Affected passengers: <b>${item.incident_group.affected_passengers_count}</b> · Related reports: <b>${item.incident_group.related_complaints_count}</b>. Your complaint ID and tracking stay independent.</small></div>`
     : '';
-  const reopenHtml = item.status === 'Resolved'
-    ? `<form id="reopen-form" class="reopen-form"><input name="reason" placeholder="Issue still unresolved? Enter a short reason to reopen your complaint" required minlength="3" maxlength="500"/><button class="update-btn" type="submit">Reopen complaint</button></form><div id="reopen-message" class="micro-copy"></div>`
+  const confirmHtml = item.status === 'Resolved'
+    ? `<div class="resolution-confirm-box">
+        <strong>Verify resolution</strong>
+        <p class="micro-copy">Review the resolution details and attached evidence. Accept to close this complaint, or reject with a reason to reopen it for staff review.</p>
+        <div class="resolution-confirm-actions"><button type="button" id="accept-resolution-btn" class="btn btn-primary">Accept &amp; Close Complaint</button></div>
+        <form id="reopen-form" class="reopen-form"><input name="reason" placeholder="Not resolved? Explain why (min 5 chars) to reject &amp; reopen" required minlength="5" maxlength="500"/><button class="update-btn" type="submit">Reject &amp; Reopen</button></form>
+        <div id="reopen-message" class="micro-copy"></div>
+      </div>`
     : '';
-  resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority &amp; SLA target</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span> ${renderSlaBadge(item)}</b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>SLA target / Last updated</small><b>${escapeHtml(item.sla_deadline ? new Date(item.sla_deadline).toLocaleString() : new Date(item.updated_at).toLocaleString())}</b></div></div>${incidentHtml}<div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div><div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}${reopenHtml}<form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
+  const feedbackHtml = item.status === 'Closed'
+    ? `<form id="feedback-form" class="feedback-form"><input name="feedback" value="${escapeHtml(item.feedback || '')}" placeholder="Share feedback about the handling of this closed complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy">${item.feedback ? `Saved feedback (${escapeHtml(item.feedback_sentiment || 'recorded')}).` : ''}</div>`
+    : '<p class="micro-copy">Feedback can be submitted once you accept a resolution and close the complaint.</p>';
+  resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority &amp; SLA target</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span> ${renderSlaBadge(item)}</b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>SLA target / Last updated</small><b>${escapeHtml(item.sla_deadline ? new Date(item.sla_deadline).toLocaleString() : new Date(item.updated_at).toLocaleString())}</b></div></div>${incidentHtml}<div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div>${renderResolutionHistory(item)}<div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}${confirmHtml}${feedbackHtml}`;
   bindEvidenceViewer(resultEl);
+  $('#accept-resolution-btn')?.addEventListener('click', async (acceptEvent) => {
+    const btn = acceptEvent.currentTarget;
+    btn.disabled = true;
+    try {
+      await api(`/api/complaints/${encodeURIComponent(id)}/confirm-resolution`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ accepted: true }),
+      });
+      await renderTrackedComplaint(id);
+    } catch (error) {
+      $('#reopen-message').textContent = error.message;
+      btn.disabled = false;
+    }
+  });
   $('#reopen-form')?.addEventListener('submit', async (reopenEvent) => {
     reopenEvent.preventDefault();
     const reason = new FormData(reopenEvent.currentTarget).get('reason');
     try {
-      await api(`/api/complaints/${encodeURIComponent(id)}/reopen`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({reason})});
+      await api(`/api/complaints/${encodeURIComponent(id)}/confirm-resolution`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ accepted: false, reason }),
+      });
       await renderTrackedComplaint(id);
     } catch (error) { $('#reopen-message').textContent = error.message; }
   });
-  $('#feedback-form').addEventListener('submit', async (feedbackEvent) => {
+  $('#feedback-form')?.addEventListener('submit', async (feedbackEvent) => {
     feedbackEvent.preventDefault();
     const feedback = new FormData(feedbackEvent.currentTarget).get('feedback');
     try {

@@ -59,9 +59,20 @@ class Complaint(Base):
     sla_escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sla_escalation_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
     incident_group_id: Mapped[int | None] = mapped_column(ForeignKey("incident_groups.id"), nullable=True, index=True)
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolution_cycle: Mapped[int] = mapped_column(Integer, default=0)
+    passenger_confirmation_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    passenger_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    passenger_rejection_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    reopen_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
     attachments: Mapped[list["ComplaintAttachment"]] = relationship(back_populates="complaint", cascade="all, delete-orphan")
+    resolutions: Mapped[list["ComplaintResolutionRecord"]] = relationship(
+        back_populates="complaint", cascade="all, delete-orphan"
+    )
 
 
 class IncidentGroup(Base):
@@ -140,9 +151,30 @@ class ComplaintAttachment(Base):
     content_type: Mapped[str] = mapped_column(String(120))
     size_bytes: Mapped[int] = mapped_column(Integer)
     storage_path: Mapped[str] = mapped_column(String(500))
+    attachment_kind: Mapped[str] = mapped_column(String(30), default="complaint")
+    uploaded_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    resolution_cycle: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
     complaint: Mapped[Complaint] = relationship(back_populates="attachments")
+
+
+class ComplaintResolutionRecord(Base):
+    __tablename__ = "complaint_resolution_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    complaint_pk: Mapped[int] = mapped_column(ForeignKey("complaints.id", ondelete="CASCADE"), index=True)
+    cycle: Mapped[int] = mapped_column(Integer)
+    resolved_by: Mapped[str] = mapped_column(String(120))
+    resolution_note: Mapped[str] = mapped_column(Text)
+    resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    confirmation_status: Mapped[str] = mapped_column(String(30), default="pending")
+    confirmed_by: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    via_incident_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+    complaint: Mapped[Complaint] = relationship(back_populates="resolutions")
 
 
 class AuditLog(Base):

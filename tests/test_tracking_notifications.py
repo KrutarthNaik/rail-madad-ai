@@ -70,7 +70,10 @@ def test_transitions_create_history_and_passenger_staff_notifications(tracking_c
     assert any(item["event"] == "escalated" for item in escalations)
     invalid = http.patch(f"/api/complaints/{cid}/status", json={"status": "Closed"})
     assert invalid.status_code == 409
-    resolved = http.patch(f"/api/complaints/{cid}/status", json={"status": "Resolved"})
+    resolved = http.patch(
+        f"/api/complaints/{cid}/status",
+        json={"status": "Resolved", "resolution_note": "Sanitized the washroom and refilled water."},
+    )
     assert resolved.status_code == 200
 
     http.post("/api/auth/logout")

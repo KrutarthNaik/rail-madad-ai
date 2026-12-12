@@ -303,17 +303,22 @@ def test_resolution_propagation_independent_reopen_feedback_rejection_and_access
 
     # Resolving c1 propagates Resolved to c2 safely
     assert admin.patch(f"/api/complaints/{c1['complaint_id']}/status", json={"status": "Under Review"}).status_code == 200
-    assert admin.patch(f"/api/complaints/{c1['complaint_id']}/status", json={"status": "Resolved"}).status_code == 200
+    assert admin.patch(
+        f"/api/complaints/{c1['complaint_id']}/status",
+        json={"status": "Resolved", "resolution_note": "Cleaned washroom and checked water supply in coach B2."},
+    ).status_code == 200
     assert p1.get(f"/api/complaints/{c1['complaint_id']}").json()["status"] == "Resolved"
     assert p2.get(f"/api/complaints/{c2['complaint_id']}").json()["status"] == "Resolved"
 
-    # Feedback and reopening remain strictly independent per passenger
+    # Confirmation, feedback and reopening remain strictly independent per passenger
+    assert p2.post(f"/api/complaints/{c2['complaint_id']}/feedback", json={"feedback": "Too early"}).status_code == 409
+    assert p1.post(f"/api/complaints/{c1['complaint_id']}/confirm-resolution", json={"accepted": True}).status_code == 200
     assert p1.post(f"/api/complaints/{c1['complaint_id']}/feedback", json={"feedback": "Thank you, fixed quickly"}).status_code == 200
-    assert p2.post(f"/api/complaints/{c2['complaint_id']}/feedback", json={"feedback": "Poor response, still dirty"}).status_code == 200
+    assert p2.get(f"/api/complaints/{c2['complaint_id']}").json()["status"] == "Resolved"
     reopened = p2.post(f"/api/complaints/{c2['complaint_id']}/reopen", json={"reason": "Toilet is still dirty near my berth"})
     assert reopened.status_code == 200
     assert reopened.json()["status"] == "In Progress"
-    assert p1.get(f"/api/complaints/{c1['complaint_id']}").json()["status"] == "Resolved"
+    assert p1.get(f"/api/complaints/{c1['complaint_id']}").json()["status"] == "Closed"
 
     # Admin analytics reflects grouped incidents
     inc_metrics = admin.get("/api/analytics").json()["incident_metrics"]

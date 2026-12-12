@@ -11,6 +11,23 @@ class ComplaintAttachmentOut(BaseModel):
     media_type: str
     content_type: str
     size_bytes: int
+    attachment_kind: str = "complaint"
+    uploaded_by: str | None = None
+    resolution_cycle: int | None = None
+
+
+class ComplaintResolutionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    cycle: int
+    resolved_by: str
+    resolution_note: str
+    resolved_at: datetime
+    confirmation_status: str
+    confirmed_by: str | None = None
+    confirmed_at: datetime | None = None
+    rejection_reason: str | None = None
+    via_incident_id: str | None = None
 
 
 class IncidentGroupSummaryOut(BaseModel):
@@ -93,6 +110,16 @@ class ComplaintOut(BaseModel):
     sla_escalation_reason: str | None = None
     incident_group: IncidentGroupSummaryOut | None = None
     pending_duplicate_count: int = 0
+    resolution_note: str | None = None
+    resolved_by: str | None = None
+    resolved_at: datetime | None = None
+    resolution_cycle: int = 0
+    passenger_confirmation_status: str | None = None
+    passenger_confirmed_at: datetime | None = None
+    passenger_rejection_reason: str | None = None
+    reopen_count: int = 0
+    resolution_history: list[ComplaintResolutionOut] = Field(default_factory=list)
+    resolution_evidence_optional_reason: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -162,6 +189,17 @@ class ComplaintTrackingOut(BaseModel):
     sla_escalated_at: datetime | None = None
     sla_escalation_reason: str | None = None
     incident_group: IncidentGroupSummaryOut | None = None
+    resolution_note: str | None = None
+    resolved_by: str | None = None
+    resolved_at: datetime | None = None
+    resolution_cycle: int = 0
+    passenger_confirmation_status: str | None = None
+    passenger_confirmed_at: datetime | None = None
+    passenger_rejection_reason: str | None = None
+    reopen_count: int = 0
+    resolution_history: list[ComplaintResolutionOut] = Field(default_factory=list)
+    feedback: str | None = None
+    feedback_sentiment: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -181,6 +219,12 @@ class StatusUpdate(BaseModel):
     status: str = Field(min_length=2, max_length=40)
     human_reviewed: bool = True
     propagate_to_incident: bool = True
+    resolution_note: str | None = Field(default=None, max_length=2000)
+
+
+class ResolutionConfirmationIn(BaseModel):
+    accepted: bool
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class PassengerReopenIn(BaseModel):
