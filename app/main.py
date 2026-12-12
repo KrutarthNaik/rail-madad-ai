@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
@@ -15,7 +15,7 @@ from sqlalchemy import or_, text
 from app.config import get_settings
 from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_journey_schema
 from app.models import AuditLog, Complaint, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, StaffUser
-from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAnalysisOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.schemas import AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence
 from app.services.analytics import dashboard_metrics, sentiment_of
@@ -23,7 +23,19 @@ from app.services.chatbot import reply_to_passenger
 from app.services.routing import ROUTING_CONTACTS, route_complaint
 from app.services.assignment import choose_staff
 from app.services.notifications import add_notification, notify_staff_of_escalation
-from app.services.uploads import ALLOWED_EXTENSIONS, MAX_ATTACHMENTS, validate_upload
+from app.services.uploads import (
+    ALLOWED_EXTENSIONS,
+    MAX_ATTACHMENTS,
+    build_content_disposition,
+    fetch_private_blob,
+    iter_file_range,
+    parse_range_header,
+    resolve_local_attachment_path,
+    validate_blob_pathname,
+    validate_stored_bytes,
+    validate_stored_local_file,
+    validate_upload,
+)
 from app.services.journey import get_journey_provider, is_valid_pnr, mask_pnr
 
 settings = get_settings()
@@ -114,7 +126,7 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'"
     if settings.enable_hsts:
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
     if request.url.path.startswith("/api/"):
@@ -542,6 +554,47 @@ async def create_complaint(
     return complaint
 
 
+def _get_authorized_complaint(complaint_id: str, request: Request, db: Session) -> Complaint:
+    identity_type, identity = current_identity(request, db)
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if identity_type == "passenger":
+        if complaint.passenger_user_id != identity.id:
+            raise HTTPException(404, "Complaint not found")
+    elif identity.role not in {"admin", "staff", "viewer"}:
+        raise HTTPException(status_code=403, detail="Your staff role does not allow this action")
+    elif identity.role == "staff" and complaint.assigned_to != identity.username:
+        raise HTTPException(404, "Complaint not found")
+    return complaint
+
+
+def _serialize_complaint_attachments(complaint: Complaint) -> list[ComplaintAttachmentOut]:
+    if complaint.attachments:
+        return [ComplaintAttachmentOut.model_validate(item) for item in complaint.attachments]
+    if not complaint.media_path:
+        return []
+    filename = complaint.media_filename or Path(complaint.media_path.replace("\\", "/")).name or "attachment"
+    ext = Path(filename.replace("\\", "/")).suffix.lower()
+    media_type, content_type = ALLOWED_EXTENSIONS.get(ext, (complaint.media_type or "text", "application/octet-stream"))
+    size_bytes = 0
+    if not complaint.media_path.startswith("vercel-blob:"):
+        try:
+            local_path = resolve_local_attachment_path(complaint.media_path, settings.upload_dir)
+            if local_path.is_file():
+                size_bytes = local_path.stat().st_size
+        except (HTTPException, OSError):
+            size_bytes = 0
+    return [ComplaintAttachmentOut(id=0, filename=filename, media_type=media_type, content_type=content_type, size_bytes=size_bytes)]
+
+
+def _serialize_complaint_out(complaint: Complaint) -> ComplaintOut:
+    out = ComplaintOut.model_validate(complaint)
+    if not out.attachments and complaint.media_path:
+        out.attachments = _serialize_complaint_attachments(complaint)
+    return out
+
+
 @app.get("/api/complaints")
 def list_complaints(
     request: Request,
@@ -599,24 +652,14 @@ def list_complaints(
     if paginated:
         total = query.order_by(None).count()
         items = query.offset((page - 1) * page_size).limit(page_size).all()
-        return {"items": [ComplaintOut.model_validate(item) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
+        return {"items": [_serialize_complaint_out(item) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
     items = query.offset((page - 1) * limit).limit(limit).all()
-    return [ComplaintOut.model_validate(item) for item in items]
+    return [_serialize_complaint_out(item) for item in items]
 
 
 @app.get("/api/complaints/{complaint_id}", response_model=ComplaintTrackingOut)
 def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get_db)):
-    identity_type, identity = current_identity(request, db)
-    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
-    if complaint is None:
-        raise HTTPException(404, "Complaint not found")
-    if identity_type == "passenger":
-        if complaint.passenger_user_id != identity.id:
-            raise HTTPException(404, "Complaint not found")
-    elif identity.role not in {"admin", "staff", "viewer"}:
-        raise HTTPException(status_code=403, detail="Your staff role does not allow this action")
-    elif identity.role == "staff" and complaint.assigned_to != identity.username:
-        raise HTTPException(404, "Complaint not found")
+    complaint = _get_authorized_complaint(complaint_id, request, db)
     history = db.query(ComplaintStatusHistory).filter(
         ComplaintStatusHistory.complaint_pk == complaint.id,
     ).order_by(ComplaintStatusHistory.created_at.asc(), ComplaintStatusHistory.id.asc()).all()
@@ -629,9 +672,96 @@ def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get
         "assigned_to": complaint.assigned_to,
         "progress_percent": STATUS_PROGRESS.get(complaint.status, 0),
         "status_history": history,
+        "attachments": _serialize_complaint_attachments(complaint),
         "created_at": complaint.created_at,
         "updated_at": complaint.updated_at,
     }
+
+
+@app.api_route("/api/complaints/{complaint_id}/attachments/{attachment_id}", methods=["GET", "HEAD"])
+async def get_complaint_attachment(
+    complaint_id: str,
+    attachment_id: int,
+    request: Request,
+    download: bool = False,
+    db: Session = Depends(get_db),
+):
+    complaint = _get_authorized_complaint(complaint_id, request, db)
+    enforce_rate_limit(request, "attachment_read", 120)
+
+    if attachment_id == 0 and not complaint.attachments and complaint.media_path:
+        storage_path = complaint.media_path
+        filename = complaint.media_filename or Path(storage_path.replace("\\", "/")).name or "attachment"
+    else:
+        attachment = db.query(ComplaintAttachment).filter(
+            ComplaintAttachment.id == attachment_id,
+            ComplaintAttachment.complaint_pk == complaint.id,
+        ).first()
+        if attachment is None:
+            raise HTTPException(404, "Attachment not found.")
+        storage_path = attachment.storage_path
+        filename = attachment.filename
+
+    range_header = request.headers.get("range")
+    disposition = build_content_disposition(filename, download)
+
+    if storage_path.startswith("vercel-blob:"):
+        pathname = validate_blob_pathname(storage_path, complaint.complaint_id)
+        content = await fetch_private_blob(pathname, settings.blob_store_id)
+        _, content_type = validate_stored_bytes(filename, content)
+        total_size = len(content)
+        byte_range = parse_range_header(range_header, total_size)
+        if byte_range is not None:
+            start, end = byte_range
+            body = content[start:end + 1]
+            status_code = 206
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Disposition": disposition,
+                "Content-Length": str(len(body)),
+                "Content-Range": f"bytes {start}-{end}/{total_size}",
+                "Vary": "Cookie",
+            }
+        else:
+            body = content
+            status_code = 200
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Disposition": disposition,
+                "Content-Length": str(total_size),
+                "Vary": "Cookie",
+            }
+        if request.method == "HEAD":
+            return Response(status_code=status_code, media_type=content_type, headers=headers)
+        return Response(content=body, status_code=status_code, media_type=content_type, headers=headers)
+
+    local_path = resolve_local_attachment_path(storage_path, settings.upload_dir)
+    _, content_type, total_size = validate_stored_local_file(filename, local_path)
+    byte_range = parse_range_header(range_header, total_size)
+    if byte_range is not None:
+        start, end = byte_range
+        length = end - start + 1
+        status_code = 206
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": disposition,
+            "Content-Length": str(length),
+            "Content-Range": f"bytes {start}-{end}/{total_size}",
+            "Vary": "Cookie",
+        }
+    else:
+        start = 0
+        length = total_size
+        status_code = 200
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": disposition,
+            "Content-Length": str(total_size),
+            "Vary": "Cookie",
+        }
+    if request.method == "HEAD":
+        return Response(status_code=status_code, media_type=content_type, headers=headers)
+    return StreamingResponse(iter_file_range(local_path, start, length), status_code=status_code, media_type=content_type, headers=headers)
 
 
 @app.patch("/api/complaints/{complaint_id}/status", response_model=ComplaintOut)

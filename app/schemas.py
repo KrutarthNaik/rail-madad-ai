@@ -109,6 +109,7 @@ class ComplaintTrackingOut(BaseModel):
     assigned_to: str | None
     progress_percent: int
     status_history: list[ComplaintStatusHistoryOut] = Field(default_factory=list)
+    attachments: list[ComplaintAttachmentOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

@@ -125,6 +125,19 @@
     </main>
     <footer><span class="brand-mark small-mark">RM</span><span>Rail Madad AI · SIH prototype</span><span class="footer-right">Not an official Indian Railways service</span></footer>
   </div>
+  <dialog id="evidence-dialog" class="evidence-dialog" aria-label="Attachment preview">
+    <div class="evidence-dialog-head">
+      <strong id="evidence-dialog-title">Attachment preview</strong>
+      <button type="button" class="update-btn" id="evidence-dialog-close">Close</button>
+    </div>
+    <div class="evidence-dialog-body">
+      <img id="evidence-dialog-img" class="hidden" alt="Attachment preview" />
+      <p id="evidence-dialog-error" class="evidence-status hidden" role="alert"></p>
+    </div>
+    <div class="evidence-dialog-foot">
+      <a id="evidence-dialog-download" class="update-btn" download>Download file</a>
+    </div>
+  </dialog>
   <script src="/static/app.js"></script>
 </body>
 </html>

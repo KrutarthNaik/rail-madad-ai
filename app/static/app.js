@@ -35,6 +35,144 @@ function escapeHtml(value = '') {
   return String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 }
 
+function formatBytes(bytes) {
+  const size = Number(bytes) || 0;
+  if (size <= 0) return 'Size unknown';
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(2)} MB`;
+}
+
+function attachmentUrl(complaintId, attachmentId, download = false) {
+  const base = `/api/complaints/${encodeURIComponent(complaintId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  return download ? `${base}?download=true` : base;
+}
+
+async function describeEvidenceError(url) {
+  try {
+    const response = await fetch(url, { headers: { Range: 'bytes=0-0' } });
+    if (response.ok || response.status === 206) return '';
+    const data = await response.json().catch(() => ({}));
+    return data.detail || `Attachment file is unavailable (${response.status}).`;
+  } catch (_) {
+    return 'Attachment file could not be loaded. Check your connection or try again.';
+  }
+}
+
+function openImagePreviewDialog(url, downloadUrl, filename) {
+  const dialog = $('#evidence-dialog');
+  const title = $('#evidence-dialog-title');
+  const img = $('#evidence-dialog-img');
+  const errorEl = $('#evidence-dialog-error');
+  const downloadEl = $('#evidence-dialog-download');
+  if (!dialog) return;
+  title.textContent = filename || 'Attachment preview';
+  errorEl.textContent = '';
+  errorEl.classList.add('hidden');
+  img.classList.remove('hidden');
+  img.alt = `Preview of ${filename || 'attachment'}`;
+  img.src = url;
+  downloadEl.href = downloadUrl;
+  downloadEl.setAttribute('download', filename || 'attachment');
+  img.onerror = async () => {
+    img.classList.add('hidden');
+    errorEl.textContent = await describeEvidenceError(url);
+    errorEl.classList.remove('hidden');
+  };
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', 'open');
+}
+
+function renderEvidenceViewer(complaintId, attachments = []) {
+  if (!attachments || !attachments.length) {
+    return '<div class="evidence-section"><div class="evidence-head"><strong>Attached evidence</strong><small>None attached</small></div></div>';
+  }
+  const cards = attachments.map(att => {
+    const url = attachmentUrl(complaintId, att.id, false);
+    const dlUrl = attachmentUrl(complaintId, att.id, true);
+    const kind = att.media_type === 'image' || att.media_type === 'video' || att.media_type === 'audio' ? att.media_type : 'file';
+    let mediaHtml = '<p class="micro-copy">Preview unavailable for this format; use Download.</p>';
+    if (kind === 'image') {
+      mediaHtml = `<img class="evidence-thumb" src="${escapeHtml(url)}" alt="Evidence: ${escapeHtml(att.filename)}" loading="lazy" data-evidence-media />`;
+    } else if (kind === 'audio') {
+      mediaHtml = `<audio class="evidence-audio" src="${escapeHtml(url)}" controls preload="metadata" data-evidence-media></audio>`;
+    } else if (kind === 'video') {
+      mediaHtml = `<video class="evidence-video" src="${escapeHtml(url)}" controls preload="metadata" playsinline data-evidence-media></video>`;
+    }
+    const previewBtn = kind === 'image' ? `<button type="button" class="update-btn" data-evidence-preview="${escapeHtml(url)}" data-evidence-download-url="${escapeHtml(dlUrl)}" data-evidence-filename="${escapeHtml(att.filename)}">Preview</button>` : '';
+    return `<div class="evidence-card" data-evidence-url="${escapeHtml(url)}">
+      <div class="evidence-card-top"><span class="evidence-badge">${escapeHtml(kind.toUpperCase())}</span><b title="${escapeHtml(att.filename)}">${escapeHtml(att.filename)}</b><small>${escapeHtml(formatBytes(att.size_bytes))}</small></div>
+      <div class="evidence-media">${mediaHtml}</div>
+      <p class="evidence-status hidden" role="alert"></p>
+      <div class="evidence-actions">${previewBtn}<button type="button" class="update-btn" data-evidence-download="${escapeHtml(dlUrl)}" data-evidence-filename="${escapeHtml(att.filename)}">Download</button></div>
+    </div>`;
+  }).join('');
+  return `<div class="evidence-section"><div class="evidence-head"><strong>Attached evidence</strong><small>${attachments.length} file${attachments.length === 1 ? '' : 's'}</small></div><div class="evidence-grid">${cards}</div></div>`;
+}
+
+function bindEvidenceViewer(container) {
+  if (!container) return;
+  container.querySelectorAll('[data-evidence-media]').forEach(mediaEl => {
+    mediaEl.addEventListener('error', async () => {
+      const card = mediaEl.closest('.evidence-card');
+      const statusEl = card ? card.querySelector('.evidence-status') : null;
+      const mediaWrap = card ? card.querySelector('.evidence-media') : null;
+      const url = card ? card.dataset.evidenceUrl : '';
+      if (mediaWrap) mediaWrap.classList.add('hidden');
+      if (statusEl) {
+        statusEl.textContent = (await describeEvidenceError(url)) || 'Attachment file is unavailable or corrupted.';
+        statusEl.classList.remove('hidden');
+      }
+    });
+  });
+  container.querySelectorAll('[data-evidence-preview]').forEach(button => {
+    button.addEventListener('click', () => {
+      openImagePreviewDialog(button.dataset.evidencePreview, button.dataset.evidenceDownloadUrl, button.dataset.evidenceFilename);
+    });
+  });
+  container.querySelectorAll('[data-evidence-download]').forEach(button => {
+    button.addEventListener('click', async () => {
+      const card = button.closest('.evidence-card');
+      const statusEl = card ? card.querySelector('.evidence-status') : null;
+      const dlUrl = button.dataset.evidenceDownload;
+      const filename = button.dataset.evidenceFilename || 'attachment';
+      button.disabled = true;
+      try {
+        const probe = await fetch(dlUrl, { method: 'HEAD' });
+        if (!probe.ok) {
+          const msg = await describeEvidenceError(dlUrl);
+          if (statusEl) {
+            statusEl.textContent = msg;
+            statusEl.classList.remove('hidden');
+          }
+          return;
+        }
+        const link = document.createElement('a');
+        link.href = dlUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } catch (_) {
+        if (statusEl) {
+          statusEl.textContent = 'Attachment download failed. Please try again.';
+          statusEl.classList.remove('hidden');
+        }
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+}
+
+$('#evidence-dialog-close')?.addEventListener('click', () => {
+  const dialog = $('#evidence-dialog');
+  const img = $('#evidence-dialog-img');
+  if (img) img.removeAttribute('src');
+  if (dialog && typeof dialog.close === 'function' && dialog.open) dialog.close();
+  else dialog?.removeAttribute('open');
+});
+
 function setPassengerView(signedIn, email = '') {
   passengerSignedIn = signedIn;
   $('#passenger-auth-forms').classList.toggle('hidden', signedIn);
@@ -97,7 +235,9 @@ function renderResult(item) {
     </div>
     <p class="result-summary">${escapeHtml(item.ai_summary || '')}</p>
     <p class="micro-copy">Evidence: ${escapeHtml((item.ai_evidence_sources || []).join(', ') || 'none')} · Rule signal: ${Number(item.ai_confidence || 0).toFixed(2)} · Method: ${escapeHtml(item.ai_method)}. Scores are not measured model accuracy.</p>
-    ${item.manual_review_required ? '<p class="review-warning">This prediction is uncertain or safety-related and requires authorised staff review.</p>' : ''}`;
+    ${item.manual_review_required ? '<p class="review-warning">This prediction is uncertain or safety-related and requires authorised staff review.</p>' : ''}
+    ${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}`;
+  bindEvidenceViewer(el);
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
@@ -273,16 +413,39 @@ function renderComplaints(items) {
   const tbody = $('#complaint-rows');
   if (!items.length) { tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No complaints match these filters.</td></tr>'; return; }
   const transitions = {'Submitted':['Under Review','Assigned','Escalated'],'Assigned':['Under Review','In Progress','Escalated'],'Under Review':['Assigned','In Progress','Resolved','Escalated'],'In Progress':['Under Review','Resolved','Escalated'],'Escalated':['Under Review','Assigned','In Progress','Resolved'],'Resolved':['In Progress','Closed'],'Closed':[]};
-  tbody.innerHTML = items.map(item => `<tr>
+  tbody.innerHTML = items.map(item => {
+    const attachmentCount = (item.attachments || []).length;
+    const evidenceToggle = attachmentCount ? `<button type="button" class="evidence-toggle" data-toggle-details="${escapeHtml(item.complaint_id)}" aria-expanded="false">View evidence (${attachmentCount})</button>` : '';
+    return `<tr>
     <td>${escapeHtml(item.complaint_id)}</td>
-    <td><b>${escapeHtml(item.category)}</b><br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span></td>
+    <td><b>${escapeHtml(item.category)}</b><br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span>${evidenceToggle ? `<div class="evidence-row-actions">${evidenceToggle}</div>` : ''}</td>
     <td>${escapeHtml(item.train_number || '—')} / ${escapeHtml(item.coach_number || '—')}</td>
     <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></td>
     <td>${escapeHtml(item.department)}</td>
     <td>${staffRole === 'admin' ? `<select class="assignee-select" data-assignment-id="${escapeHtml(item.complaint_id)}"><option value="">Unassigned</option>${staffUsers.filter(user => user.role==='staff' && user.enabled && user.available && user.department===item.department).map(user => `<option value="${escapeHtml(user.username)}" ${user.username===item.assigned_to?'selected':''}>${escapeHtml(user.username)}</option>`).join('')}</select>` : escapeHtml(item.assigned_to || 'Unassigned')}</td>
     <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}"><option value="${escapeHtml(item.status)}">${escapeHtml(item.status)}</option>${(transitions[item.status] || []).map(s => `<option>${escapeHtml(s)}</option>`).join('')}</select>`}</td>
     <td>${staffRole === 'viewer' ? '' : `<button class="update-btn" data-update-id="${escapeHtml(item.complaint_id)}">Save</button>`}</td>
-  </tr>`).join('');
+  </tr>
+  <tr class="complaint-detail-row hidden" data-detail-for="${escapeHtml(item.complaint_id)}"><td colspan="8"></td></tr>`;
+  }).join('');
+  tbody.querySelectorAll('[data-toggle-details]').forEach(button => button.addEventListener('click', () => {
+    const id = button.dataset.toggleDetails;
+    const detailRow = tbody.querySelector(`[data-detail-for="${CSS.escape(id)}"]`);
+    if (!detailRow) return;
+    const opening = detailRow.classList.contains('hidden');
+    detailRow.classList.toggle('hidden', !opening);
+    button.setAttribute('aria-expanded', opening ? 'true' : 'false');
+    button.textContent = opening ? 'Hide evidence' : `View evidence (${(items.find(row => row.complaint_id === id)?.attachments || []).length})`;
+    if (opening && !detailRow.dataset.rendered) {
+      const rowItem = items.find(row => row.complaint_id === id);
+      const cell = detailRow.querySelector('td');
+      if (rowItem && cell) {
+        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${renderEvidenceViewer(rowItem.complaint_id, rowItem.attachments || [])}</div>`;
+        bindEvidenceViewer(cell);
+        detailRow.dataset.rendered = '1';
+      }
+    }
+  }));
   tbody.querySelectorAll('[data-update-id]').forEach(button => button.addEventListener('click', async () => {
     const id = button.dataset.updateId;
     const select = tbody.querySelector(`[data-status-id="${CSS.escape(id)}"]`);
@@ -540,7 +703,8 @@ $('#track-form').addEventListener('submit', async (event) => {
   try {
     const item = await api(`/api/complaints/${encodeURIComponent(id)}`);
     const timeline = (item.status_history || []).map(entry => `<div class="status-history-item"><span><b>${escapeHtml(entry.to_status)}</b>${entry.from_status ? ` <small>from ${escapeHtml(entry.from_status)}</small>` : ''}</span><small>${escapeHtml(new Date(entry.created_at).toLocaleString())}</small></div>`).join('');
-    resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>Last updated</small><b>${escapeHtml(new Date(item.updated_at).toLocaleString())}</b></div></div><div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div><div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div><form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
+    resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>Last updated</small><b>${escapeHtml(new Date(item.updated_at).toLocaleString())}</b></div></div><div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div><div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}<form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
+    bindEvidenceViewer(resultEl);
     $('#feedback-form').addEventListener('submit', async (feedbackEvent) => {
       feedbackEvent.preventDefault();
       const feedback = new FormData(feedbackEvent.currentTarget).get('feedback');
