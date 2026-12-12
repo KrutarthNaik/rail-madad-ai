@@ -502,6 +502,8 @@ function renderComplaints(items) {
     const badges = [
       item.ai_corrected ? '<span class="hitl-badge corrected">AI corrected</span>' : '',
       (!item.human_reviewed && item.manual_review_required) ? '<span class="hitl-badge review">Needs review</span>' : '',
+      item.incident_group ? `<span class="hitl-badge incident">${escapeHtml(item.incident_group.incident_id)} · ${item.incident_group.affected_passengers_count} pax</span>` : '',
+      item.pending_duplicate_count > 0 ? `<span class="hitl-badge review">Duplicate? (${item.pending_duplicate_count})</span>` : '',
     ].filter(Boolean).join('');
     return `<tr>
     <td>${escapeHtml(item.complaint_id)}</td>
@@ -531,8 +533,9 @@ function renderComplaints(items) {
         const slaLine = rowItem.sla_deadline
           ? `<p class="micro-copy"><b>SLA target:</b> ${escapeHtml(new Date(rowItem.sla_deadline).toLocaleString())} · ${renderSlaBadge(rowItem)}${rowItem.sla_escalation_reason ? ` · <b>Escalation reason:</b> ${escapeHtml(rowItem.sla_escalation_reason)}` : ''}</p>`
           : '';
-        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${slaLine}${renderCorrectionPanel(rowItem)}${evidenceHtml}</div>`;
+        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${slaLine}<div class="incident-detail-slot"><p class="micro-copy">Checking incident grouping and duplicate suggestions…</p></div>${renderCorrectionPanel(rowItem)}${evidenceHtml}</div>`;
         bindEvidenceViewer(cell);
+        loadComplaintDuplicates(rowItem.complaint_id, cell.querySelector('.incident-detail-slot'));
         const form = cell.querySelector('[data-correction-form]');
         if (form) {
           form.addEventListener('submit', async (event) => {
@@ -601,9 +604,49 @@ function renderAudit(items) {
       summary = `auto-escalated <b>${escapeHtml(item.complaint_id || 'record')}</b> (SLA ${escapeHtml(details.severity || '')} expired)`;
     } else if (item.action === 'sla_policy_updated') {
       summary = 'updated prototype <b>SLA deadline targets</b>';
+    } else if (item.action === 'incident_group_confirmed') {
+      summary = `grouped <b>${escapeHtml(item.complaint_id || 'record')}</b> into <b>${escapeHtml(details.incident_id || 'incident')}</b>`;
+    } else if (item.action === 'duplicate_suggestion_rejected') {
+      summary = `rejected duplicate match for <b>${escapeHtml(item.complaint_id || 'record')}</b>`;
+    } else if (item.action === 'complaint_incident_resolution_propagated') {
+      summary = `resolved linked complaint <b>${escapeHtml(item.complaint_id || 'record')}</b> via ${escapeHtml(details.incident_id || 'incident')}`;
+    } else if (item.action === 'complaint_reopened_by_passenger') {
+      summary = `reopened <b>${escapeHtml(item.complaint_id || 'record')}</b>`;
     }
     return `<div class="audit-item"><span><b>${escapeHtml(item.actor)}</b> ${summary}</span><small>${escapeHtml(new Date(item.created_at).toLocaleString())}</small></div>`;
   }).join('') : 'No staff actions recorded.';
+}
+
+async function loadComplaintDuplicates(complaintId, slot) {
+  if (!slot) return;
+  try {
+    const data = await api(`/api/complaints/${encodeURIComponent(complaintId)}/duplicates`);
+    const group = data.incident_group;
+    const suggestions = data.suggestions || [];
+    const groupHtml = group
+      ? `<div class="incident-box"><strong>Shared incident: ${escapeHtml(group.incident_id)} (${escapeHtml(group.status)})</strong><small>${escapeHtml(group.title)} · Affected passengers: <b>${group.affected_passengers_count}</b> · Related complaints: <b>${group.related_complaints_count}</b> (${escapeHtml((group.related_complaint_ids || []).join(', '))})</small></div>`
+      : '';
+    const sugHtml = suggestions.length
+      ? `<div class="duplicate-list">${suggestions.map(s => `<div class="duplicate-card"><div><b>Candidate ${escapeHtml(s.other_complaint_id)}</b> (${escapeHtml(s.other_status)}) · ${escapeHtml(s.other_category)} / ${escapeHtml(s.other_subcategory)} · Train ${escapeHtml(s.other_train_number || '—')} / Coach ${escapeHtml(s.other_coach_number || '—')} · Score ${Math.round(Number(s.similarity_score || 0) * 100)}%<div class="duplicate-reasons">${(s.match_reasons || []).map(r => `<span>${escapeHtml(r)}</span>`).join('')}</div></div>${s.status === 'pending' && staffRole !== 'viewer' ? `<div class="duplicate-actions"><button type="button" class="update-btn" data-confirm-dup="${s.id}">Confirm group</button><button type="button" class="attachment-remove" data-reject-dup="${s.id}">Reject</button></div>` : `<span class="hitl-badge ${s.status === 'confirmed' ? 'corrected' : ''}">${escapeHtml(s.status)}</span>`}</div>`).join('')}</div>`
+      : (group ? '' : '<p class="micro-copy">No duplicate incident suggestions for this complaint.</p>');
+    slot.innerHTML = groupHtml + sugHtml;
+    slot.querySelectorAll('[data-confirm-dup]').forEach(btn => btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await api(`/api/complaints/${encodeURIComponent(complaintId)}/duplicates/${btn.dataset.confirmDup}/confirm`, { method: 'POST' });
+        await refreshDashboard();
+      } catch (error) { alert(error.message); btn.disabled = false; }
+    }));
+    slot.querySelectorAll('[data-reject-dup]').forEach(btn => btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await api(`/api/complaints/${encodeURIComponent(complaintId)}/duplicates/${btn.dataset.rejectDup}/reject`, { method: 'POST' });
+        await refreshDashboard();
+      } catch (error) { alert(error.message); btn.disabled = false; }
+    }));
+  } catch (error) {
+    slot.innerHTML = `<p class="micro-copy">${escapeHtml(error.message)}</p>`;
+  }
 }
 
 async function refreshDashboard() {
@@ -612,9 +655,10 @@ async function refreshDashboard() {
   try {
     const reviewQueueParam = staffRole === 'admin' ? `&review_queue=${encodeURIComponent($('#filter-review-queue')?.value || '')}` : '';
     const slaOverdueParam = `&sla_overdue=${encodeURIComponent($('#filter-sla')?.value || '')}`;
+    const groupingParam = `&grouping=${encodeURIComponent($('#filter-grouping')?.value || '')}`;
     const [metrics, complaints, audit] = await Promise.all([
       api('/api/analytics'),
-      api(`/api/complaints?paginated=true&page=${dashboardPage}&page_size=20&q=${encodeURIComponent($('#filter-search').value)}&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&category=${encodeURIComponent($('#filter-category').value)}&department=${encodeURIComponent($('#filter-department').value)}&unassigned=${$('#filter-unassigned').value}${slaOverdueParam}${reviewQueueParam}`),
+      api(`/api/complaints?paginated=true&page=${dashboardPage}&page_size=20&q=${encodeURIComponent($('#filter-search').value)}&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&category=${encodeURIComponent($('#filter-category').value)}&department=${encodeURIComponent($('#filter-department').value)}&unassigned=${$('#filter-unassigned').value}${slaOverdueParam}${groupingParam}${reviewQueueParam}`),
       api('/api/audit?limit=20')
     ]);
     $('#metric-total').textContent = metrics.total_complaints;
@@ -643,6 +687,18 @@ async function refreshDashboard() {
     renderAudit(audit);
     const recurring = $('#recurring-list');
     recurring.innerHTML = metrics.recurring_patterns.length ? metrics.recurring_patterns.map(item => `<div class="recurring-item"><span><b>${escapeHtml(item.category)}</b> · Train ${escapeHtml(item.train_number)} / Coach ${escapeHtml(item.coach_number)}</span><strong>${item.complaint_count} reports</strong></div>`).join('') : 'No recurring patterns detected yet.';
+    const incMetrics = metrics.incident_metrics || {};
+    const incCaption = $('#incident-stats-caption');
+    if (incCaption) {
+      incCaption.textContent = `Active groups: ${incMetrics.active_incident_groups || 0} · Grouped complaints: ${incMetrics.grouped_complaints || 0} · Pending matches: ${incMetrics.pending_duplicate_suggestions || 0}`;
+    }
+    const incList = $('#incident-groups-list');
+    if (incList) {
+      const topInc = incMetrics.top_incidents || [];
+      incList.innerHTML = topInc.length
+        ? topInc.map(g => `<div class="recurring-item"><span><b>${escapeHtml(g.incident_id)}</b> (${escapeHtml(g.status)}) · ${escapeHtml(g.category)} · Train ${escapeHtml(g.train_number)} / Coach ${escapeHtml(g.coach_number)}</span><strong>${g.affected_passengers} pax · ${g.complaint_count} complaints</strong></div>`).join('')
+        : 'No grouped incidents yet.';
+    }
     $('#dashboard-message').textContent = complaints.total ? '' : 'No complaints match the current filters.';
     $('#dashboard-message').className = 'dashboard-message';
   } catch (error) {
@@ -679,7 +735,7 @@ function startNotificationPolling() {
 }
 
 $('#refresh-btn').addEventListener('click', refreshDashboard);
-['#filter-status','#filter-severity','#filter-category','#filter-department','#filter-unassigned','#filter-sla','#filter-review-queue'].forEach(selector => $(selector)?.addEventListener('change', () => { dashboardPage = 1; refreshDashboard(); }));
+['#filter-status','#filter-severity','#filter-category','#filter-department','#filter-unassigned','#filter-sla','#filter-grouping','#filter-review-queue'].forEach(selector => $(selector)?.addEventListener('change', () => { dashboardPage = 1; refreshDashboard(); }));
 ['json','csv'].forEach(fmt => $(`#export-reviewed-${fmt}`)?.addEventListener('click', async () => {
   try {
     const response = await fetch(`/api/admin/reviewed-export?format=${fmt}`);
@@ -900,6 +956,36 @@ $('#chat-form').addEventListener('submit', async (event) => {
 })();
 
 
+async function renderTrackedComplaint(id) {
+  const resultEl = $('#track-result');
+  const item = await api(`/api/complaints/${encodeURIComponent(id)}`);
+  const timeline = (item.status_history || []).map(entry => `<div class="status-history-item"><span><b>${escapeHtml(entry.to_status)}</b>${entry.from_status ? ` <small>from ${escapeHtml(entry.from_status)}</small>` : ''}${entry.note ? ` <small>· ${escapeHtml(entry.note)}</small>` : ''}</span><small>${escapeHtml(new Date(entry.created_at).toLocaleString())}</small></div>`).join('');
+  const incidentHtml = item.incident_group
+    ? `<div class="incident-box"><strong>Shared incident ${escapeHtml(item.incident_group.incident_id)} (${escapeHtml(item.incident_group.status)})</strong><small>Affected passengers: <b>${item.incident_group.affected_passengers_count}</b> · Related reports: <b>${item.incident_group.related_complaints_count}</b>. Your complaint ID and tracking stay independent.</small></div>`
+    : '';
+  const reopenHtml = item.status === 'Resolved'
+    ? `<form id="reopen-form" class="reopen-form"><input name="reason" placeholder="Issue still unresolved? Enter a short reason to reopen your complaint" required minlength="3" maxlength="500"/><button class="update-btn" type="submit">Reopen complaint</button></form><div id="reopen-message" class="micro-copy"></div>`
+    : '';
+  resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority &amp; SLA target</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span> ${renderSlaBadge(item)}</b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>SLA target / Last updated</small><b>${escapeHtml(item.sla_deadline ? new Date(item.sla_deadline).toLocaleString() : new Date(item.updated_at).toLocaleString())}</b></div></div>${incidentHtml}<div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div><div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}${reopenHtml}<form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
+  bindEvidenceViewer(resultEl);
+  $('#reopen-form')?.addEventListener('submit', async (reopenEvent) => {
+    reopenEvent.preventDefault();
+    const reason = new FormData(reopenEvent.currentTarget).get('reason');
+    try {
+      await api(`/api/complaints/${encodeURIComponent(id)}/reopen`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({reason})});
+      await renderTrackedComplaint(id);
+    } catch (error) { $('#reopen-message').textContent = error.message; }
+  });
+  $('#feedback-form').addEventListener('submit', async (feedbackEvent) => {
+    feedbackEvent.preventDefault();
+    const feedback = new FormData(feedbackEvent.currentTarget).get('feedback');
+    try {
+      const response = await api(`/api/complaints/${encodeURIComponent(id)}/feedback`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({feedback})});
+      $('#feedback-message').textContent = `Feedback saved. Detected sentiment: ${response.sentiment}.`;
+    } catch (error) { $('#feedback-message').textContent = error.message; }
+  });
+}
+
 $('#track-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const id = $('#track-id').value.trim();
@@ -907,18 +993,7 @@ $('#track-form').addEventListener('submit', async (event) => {
   resultEl.classList.remove('hidden');
   resultEl.textContent = 'Looking up complaint…';
   try {
-    const item = await api(`/api/complaints/${encodeURIComponent(id)}`);
-    const timeline = (item.status_history || []).map(entry => `<div class="status-history-item"><span><b>${escapeHtml(entry.to_status)}</b>${entry.from_status ? ` <small>from ${escapeHtml(entry.from_status)}</small>` : ''}${entry.note ? ` <small>· ${escapeHtml(entry.note)}</small>` : ''}</span><small>${escapeHtml(new Date(entry.created_at).toLocaleString())}</small></div>`).join('');
-    resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority &amp; SLA target</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span> ${renderSlaBadge(item)}</b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>SLA target / Last updated</small><b>${escapeHtml(item.sla_deadline ? new Date(item.sla_deadline).toLocaleString() : new Date(item.updated_at).toLocaleString())}</b></div></div><div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div><div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}<form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
-    bindEvidenceViewer(resultEl);
-    $('#feedback-form').addEventListener('submit', async (feedbackEvent) => {
-      feedbackEvent.preventDefault();
-      const feedback = new FormData(feedbackEvent.currentTarget).get('feedback');
-      try {
-        const response = await api(`/api/complaints/${encodeURIComponent(id)}/feedback`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({feedback})});
-        $('#feedback-message').textContent = `Feedback saved. Detected sentiment: ${response.sentiment}.`;
-      } catch (error) { $('#feedback-message').textContent = error.message; }
-    });
+    await renderTrackedComplaint(id);
   } catch (error) {
     resultEl.textContent = error.message;
   }

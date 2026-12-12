@@ -38,6 +38,9 @@ class Settings:
     sla_medium_minutes: int = int(os.getenv("SLA_MEDIUM_MINUTES", "240"))
     sla_low_minutes: int = int(os.getenv("SLA_LOW_MINUTES", "1440"))
     cron_secret: str = os.getenv("CRON_SECRET", "").strip()
+    duplicate_window_hours: int = int(os.getenv("DUPLICATE_WINDOW_HOURS", "24"))
+    duplicate_similarity_threshold: float = float(os.getenv("DUPLICATE_SIMILARITY_THRESHOLD", "0.55"))
+    duplicate_max_candidates: int = int(os.getenv("DUPLICATE_MAX_CANDIDATES", "50"))
 
 
 @lru_cache

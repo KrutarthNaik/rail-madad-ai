@@ -17,14 +17,22 @@ from sqlalchemy.orm import Session
 from sqlalchemy import case, or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_journey_schema, migrate_sla_schema
-from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, SLAPolicy, StaffUser
-from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_sla_schema
+from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintStatusHistory, IncidentGroup, InAppNotification, PassengerUser, SLAPolicy, StaffUser
+from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, PassengerReopenIn, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
 from app.services.classifier import CATEGORY_RULES
+from app.services.duplicates import (
+    build_incident_group_summary,
+    confirm_duplicate_suggestion,
+    detect_and_store_duplicate_suggestions,
+    list_suggestions_for_complaint,
+    reject_duplicate_suggestion,
+    sync_incident_group_on_status_change,
+)
 from app.services.routing import ROUTING_CONTACTS, route_complaint
 from app.services.sla import SLA_DISCLAIMER, calculate_sla_deadline, compute_sla_fields, get_sla_policy, run_sla_escalations, update_sla_policy
 from app.services.assignment import choose_staff
@@ -72,6 +80,7 @@ async def lifespan(app: FastAPI):
     migrate_ai_prediction_schema()
     migrate_hitl_correction_schema()
     migrate_sla_schema()
+    migrate_incident_grouping_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -564,6 +573,7 @@ async def create_complaint(
         if assignee:
             message = f"Complaint {complaint.complaint_id} was assigned to {assignee.username}."
             add_notification(db, complaint, "assigned", "Complaint assigned", message, passenger=True, staff_username=assignee.username)
+        detect_and_store_duplicate_suggestions(db, complaint, now=now)
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -572,7 +582,7 @@ async def create_complaint(
                 path.unlink(missing_ok=True)
         raise HTTPException(500, "The complaint could not be saved. Please retry your submission.") from exc
     db.refresh(complaint)
-    return _serialize_complaint_out(complaint, now=now)
+    return _serialize_complaint_out(complaint, db=db, now=now, include_staff_group_details=False)
 
 
 def _get_authorized_complaint(complaint_id: str, request: Request, db: Session) -> Complaint:
@@ -609,7 +619,13 @@ def _serialize_complaint_attachments(complaint: Complaint) -> list[ComplaintAtta
     return [ComplaintAttachmentOut(id=0, filename=filename, media_type=media_type, content_type=content_type, size_bytes=size_bytes)]
 
 
-def _serialize_complaint_out(complaint: Complaint, *, now: datetime | None = None) -> ComplaintOut:
+def _serialize_complaint_out(
+    complaint: Complaint,
+    *,
+    db: Session | None = None,
+    now: datetime | None = None,
+    include_staff_group_details: bool = False,
+) -> ComplaintOut:
     out = ComplaintOut.model_validate(complaint)
     if not out.attachments and complaint.media_path:
         out.attachments = _serialize_complaint_attachments(complaint)
@@ -624,6 +640,20 @@ def _serialize_complaint_out(complaint: Complaint, *, now: datetime | None = Non
     sla_info = compute_sla_fields(complaint, now=now)
     for key, value in sla_info.items():
         setattr(out, key, value)
+    if db is not None and complaint.incident_group_id is not None:
+        out.incident_group = build_incident_group_summary(
+            db,
+            complaint.incident_group_id,
+            include_complaint_ids=include_staff_group_details,
+        )
+    if db is not None and include_staff_group_details:
+        out.pending_duplicate_count = db.query(ComplaintDuplicateSuggestion).filter(
+            ComplaintDuplicateSuggestion.status == "pending",
+            or_(
+                ComplaintDuplicateSuggestion.complaint_pk == complaint.id,
+                ComplaintDuplicateSuggestion.candidate_complaint_pk == complaint.id,
+            ),
+        ).count()
     return out
 
 
@@ -655,6 +685,7 @@ def list_complaints(
     unassigned: bool = False,
     review_queue: str | None = Query(default=None),
     sla_overdue: bool = False,
+    grouping: str | None = Query(default=None),
     paginated: bool = False,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
@@ -726,6 +757,20 @@ def list_complaints(
             Complaint.sla_deadline.isnot(None),
             Complaint.sla_deadline <= now_db,
         )
+    if grouping:
+        if grouping == "grouped":
+            query = query.filter(Complaint.incident_group_id.isnot(None))
+        elif grouping == "pending_suggestions":
+            if identity_type != "staff":
+                raise HTTPException(403, detail="Staff access required to filter duplicate suggestions")
+            pending_rows = db.query(
+                ComplaintDuplicateSuggestion.complaint_pk,
+                ComplaintDuplicateSuggestion.candidate_complaint_pk,
+            ).filter(ComplaintDuplicateSuggestion.status == "pending").all()
+            pending_ids = {pk for pair in pending_rows for pk in pair}
+            query = query.filter(Complaint.id.in_(pending_ids)) if pending_ids else query.filter(Complaint.id == -1)
+        else:
+            raise HTTPException(422, detail="grouping must be one of: grouped, pending_suggestions")
     query = query.order_by(
         is_active_expr.desc(),
         is_sla_overdue_expr.desc(),
@@ -734,16 +779,18 @@ def list_complaints(
         Complaint.sla_deadline.asc(),
         Complaint.created_at.desc(),
     )
+    include_staff_details = identity_type == "staff"
     if paginated:
         total = query.order_by(None).count()
         items = query.offset((page - 1) * page_size).limit(page_size).all()
-        return {"items": [_serialize_complaint_out(item, now=now_utc) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
+        return {"items": [_serialize_complaint_out(item, db=db, now=now_utc, include_staff_group_details=include_staff_details) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
     items = query.offset((page - 1) * limit).limit(limit).all()
-    return [_serialize_complaint_out(item, now=now_utc) for item in items]
+    return [_serialize_complaint_out(item, db=db, now=now_utc, include_staff_group_details=include_staff_details) for item in items]
 
 
 @app.get("/api/complaints/{complaint_id}", response_model=ComplaintTrackingOut)
 def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get_db)):
+    identity_type, _ = current_identity(request, db)
     complaint = _get_authorized_complaint(complaint_id, request, db)
     history = db.query(ComplaintStatusHistory).filter(
         ComplaintStatusHistory.complaint_pk == complaint.id,
@@ -759,6 +806,11 @@ def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get
         "status_history": history,
         "attachments": _serialize_complaint_attachments(complaint),
         **compute_sla_fields(complaint),
+        "incident_group": build_incident_group_summary(
+            db,
+            complaint.incident_group_id,
+            include_complaint_ids=(identity_type == "staff"),
+        ),
         "created_at": complaint.created_at,
         "updated_at": complaint.updated_at,
     }
@@ -880,9 +932,135 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
         add_notification(db, complaint, event, title, f"Complaint {complaint.complaint_id} status: {payload.status}.", passenger=True)
         if payload.status == "Escalated":
             notify_staff_of_escalation(db, complaint)
+        sync_incident_group_on_status_change(
+            db,
+            complaint,
+            previous_status,
+            payload.status,
+            actor.username,
+            propagate=payload.propagate_to_incident,
+        )
     db.commit()
     db.refresh(complaint)
-    return _serialize_complaint_out(complaint)
+    return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
+
+
+@app.post("/api/complaints/{complaint_id}/reopen", response_model=ComplaintTrackingOut)
+def reopen_complaint(complaint_id: str, payload: PassengerReopenIn, request: Request, db: Session = Depends(get_db)):
+    passenger = require_passenger(request, db)
+    complaint = db.query(Complaint).filter(
+        Complaint.complaint_id == complaint_id,
+        Complaint.passenger_user_id == passenger.id,
+    ).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if complaint.status != "Resolved":
+        raise HTTPException(409, "Only resolved complaints can be reopened.")
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(422, "Provide a short reason for reopening the complaint.")
+
+    now = datetime.now(timezone.utc)
+    previous_status = complaint.status
+    complaint.status = "In Progress"
+    complaint.updated_at = now
+    note = f"Reopened by passenger: {reason}"[:240]
+    db.add(ComplaintStatusHistory(
+        complaint_pk=complaint.id,
+        from_status=previous_status,
+        to_status="In Progress",
+        actor_username=passenger.email,
+        note=note,
+        created_at=now,
+    ))
+    sync_incident_group_on_status_change(
+        db,
+        complaint,
+        previous_status,
+        "In Progress",
+        passenger.email,
+        propagate=False,
+        now=now,
+    )
+    notify_targets = {row[0] for row in db.query(StaffUser.username).filter(StaffUser.enabled.is_(True), StaffUser.role == "admin").all()}
+    if complaint.assigned_to:
+        notify_targets.add(complaint.assigned_to)
+    for username in sorted(notify_targets):
+        add_notification(
+            db,
+            complaint,
+            "reopened",
+            "Complaint reopened by passenger",
+            f"Complaint {complaint.complaint_id} was reopened by the passenger.",
+            staff_username=username,
+        )
+    db.add(AuditLog(
+        actor=passenger.email,
+        action="complaint_reopened_by_passenger",
+        complaint_id=complaint.complaint_id,
+        details=json.dumps({"reason": reason}),
+        created_at=now,
+    ))
+    db.commit()
+    db.refresh(complaint)
+    history = db.query(ComplaintStatusHistory).filter(
+        ComplaintStatusHistory.complaint_pk == complaint.id,
+    ).order_by(ComplaintStatusHistory.created_at.asc(), ComplaintStatusHistory.id.asc()).all()
+    return {
+        "complaint_id": complaint.complaint_id,
+        "category": complaint.category,
+        "severity": complaint.severity,
+        "department": complaint.department,
+        "status": complaint.status,
+        "assigned_to": complaint.assigned_to,
+        "progress_percent": STATUS_PROGRESS.get(complaint.status, 0),
+        "status_history": history,
+        "attachments": _serialize_complaint_attachments(complaint),
+        **compute_sla_fields(complaint),
+        "incident_group": build_incident_group_summary(db, complaint.incident_group_id, include_complaint_ids=False),
+        "created_at": complaint.created_at,
+        "updated_at": complaint.updated_at,
+    }
+
+
+@app.get("/api/complaints/{complaint_id}/duplicates")
+def get_complaint_duplicates(complaint_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin", "staff", "viewer")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if actor.role == "staff" and complaint.assigned_to != actor.username:
+        raise HTTPException(404, "Complaint not found")
+    return {
+        "complaint_id": complaint.complaint_id,
+        "incident_group": build_incident_group_summary(db, complaint.incident_group_id, include_complaint_ids=True),
+        "suggestions": list_suggestions_for_complaint(db, complaint),
+    }
+
+
+@app.post("/api/complaints/{complaint_id}/duplicates/{suggestion_id}/confirm", response_model=ComplaintOut)
+def confirm_complaint_duplicate(complaint_id: str, suggestion_id: int, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin", "staff")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if actor.role == "staff" and complaint.assigned_to != actor.username:
+        raise HTTPException(403, "Staff can confirm grouping only on complaints assigned to their account")
+    confirm_duplicate_suggestion(db, complaint, suggestion_id, actor.username)
+    db.refresh(complaint)
+    return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)
+
+
+@app.post("/api/complaints/{complaint_id}/duplicates/{suggestion_id}/reject")
+def reject_complaint_duplicate(complaint_id: str, suggestion_id: int, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin", "staff")
+    complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if actor.role == "staff" and complaint.assigned_to != actor.username:
+        raise HTTPException(403, "Staff can reject grouping only on complaints assigned to their account")
+    suggestion = reject_duplicate_suggestion(db, complaint, suggestion_id, actor.username)
+    return {"id": suggestion.id, "status": suggestion.status}
 
 
 @app.patch("/api/complaints/{complaint_id}/assignment", response_model=ComplaintOut)

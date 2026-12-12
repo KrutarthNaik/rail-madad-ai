@@ -58,9 +58,44 @@ class Complaint(Base):
     sla_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     sla_escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sla_escalation_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    incident_group_id: Mapped[int | None] = mapped_column(ForeignKey("incident_groups.id"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
     attachments: Mapped[list["ComplaintAttachment"]] = relationship(back_populates="complaint", cascade="all, delete-orphan")
+
+
+class IncidentGroup(Base):
+    __tablename__ = "incident_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    incident_id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    primary_complaint_id: Mapped[str] = mapped_column(String(40), index=True)
+    train_number_norm: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+    coach_number_norm: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+    journey_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    category: Mapped[str] = mapped_column(String(80))
+    subcategory: Mapped[str] = mapped_column(String(100))
+    department: Mapped[str] = mapped_column(String(100))
+    title: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(40), default="Open")
+    created_by: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class ComplaintDuplicateSuggestion(Base):
+    __tablename__ = "complaint_duplicate_suggestions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    complaint_pk: Mapped[int] = mapped_column(ForeignKey("complaints.id", ondelete="CASCADE"), index=True)
+    candidate_complaint_pk: Mapped[int] = mapped_column(ForeignKey("complaints.id", ondelete="CASCADE"), index=True)
+    similarity_score: Mapped[float] = mapped_column(Float)
+    text_similarity: Mapped[float] = mapped_column(Float)
+    match_reasons: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    reviewed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class SLAPolicy(Base):

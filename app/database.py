@@ -161,3 +161,21 @@ def migrate_sla_schema() -> None:
                     text("UPDATE complaints SET sla_deadline = :deadline WHERE id = :row_id"),
                     {"deadline": deadline_val, "row_id": row_id},
                 )
+
+
+def migrate_incident_grouping_schema() -> None:
+    """Add incident grouping tables and complaint foreign key without modifying existing rows."""
+    from app.models import ComplaintDuplicateSuggestion, IncidentGroup
+
+    IncidentGroup.__table__.create(bind=engine, checkfirst=True)
+    ComplaintDuplicateSuggestion.__table__.create(bind=engine, checkfirst=True)
+    columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
+    with engine.begin() as connection:
+        if "incident_group_id" not in columns:
+            connection.execute(text(
+                "ALTER TABLE complaints ADD COLUMN incident_group_id INTEGER "
+                "REFERENCES incident_groups(id)"
+            ))
+        indexes = {index["name"] for index in inspect(connection).get_indexes("complaints")}
+        if "ix_complaints_incident_group_id" not in indexes:
+            connection.execute(text("CREATE INDEX ix_complaints_incident_group_id ON complaints (incident_group_id)"))

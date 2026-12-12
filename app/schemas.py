@@ -13,6 +13,35 @@ class ComplaintAttachmentOut(BaseModel):
     size_bytes: int
 
 
+class IncidentGroupSummaryOut(BaseModel):
+    incident_id: str
+    title: str
+    status: str
+    category: str
+    department: str
+    affected_passengers_count: int
+    related_complaints_count: int
+    related_complaint_ids: list[str] = Field(default_factory=list)
+
+
+class DuplicateSuggestionOut(BaseModel):
+    id: int
+    complaint_id: str
+    candidate_complaint_id: str
+    other_complaint_id: str
+    other_status: str
+    other_train_number: str | None = None
+    other_coach_number: str | None = None
+    other_category: str
+    other_subcategory: str
+    similarity_score: float
+    text_similarity: float
+    match_reasons: list[str] = Field(default_factory=list)
+    status: str
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
+
+
 class ComplaintOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -62,6 +91,8 @@ class ComplaintOut(BaseModel):
     sla_status: str = "not_set"
     sla_escalated_at: datetime | None = None
     sla_escalation_reason: str | None = None
+    incident_group: IncidentGroupSummaryOut | None = None
+    pending_duplicate_count: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -130,6 +161,7 @@ class ComplaintTrackingOut(BaseModel):
     sla_status: str = "not_set"
     sla_escalated_at: datetime | None = None
     sla_escalation_reason: str | None = None
+    incident_group: IncidentGroupSummaryOut | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -148,6 +180,11 @@ class InAppNotificationOut(BaseModel):
 class StatusUpdate(BaseModel):
     status: str = Field(min_length=2, max_length=40)
     human_reviewed: bool = True
+    propagate_to_incident: bool = True
+
+
+class PassengerReopenIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
 
 
 class SLAPolicyUpdate(BaseModel):

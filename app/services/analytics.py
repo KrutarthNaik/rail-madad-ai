@@ -4,7 +4,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Complaint, ComplaintStatusHistory, StaffUser
+from app.models import Complaint, ComplaintDuplicateSuggestion, ComplaintStatusHistory, IncidentGroup, StaffUser
 from app.services.sla import as_utc
 
 
@@ -99,6 +99,36 @@ def dashboard_metrics(
         if (dl := as_utc(item.sla_deadline)) is not None and dl <= as_of_utc
     )
     sla_auto_escalated_count = base.filter(Complaint.sla_escalated_at.isnot(None)).count()
+    incident_groups = db.query(IncidentGroup).order_by(IncidentGroup.updated_at.desc()).all()
+    grouped_complaints_count = base.filter(Complaint.incident_group_id.isnot(None)).count()
+    pending_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "pending").count()
+    confirmed_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "confirmed").count()
+    rejected_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "rejected").count()
+    top_incidents = []
+    if incident_groups:
+        group_members = db.query(Complaint).filter(Complaint.incident_group_id.isnot(None)).all()
+        by_group: dict[int, list[Complaint]] = {}
+        for m in group_members:
+            if m.incident_group_id is not None:
+                by_group.setdefault(m.incident_group_id, []).append(m)
+        for grp in incident_groups:
+            members = by_group.get(grp.id, [])
+            if not members:
+                continue
+            reg_pax = {m.passenger_user_id for m in members if m.passenger_user_id is not None}
+            anon_pax = sum(1 for m in members if m.passenger_user_id is None)
+            top_incidents.append({
+                "incident_id": grp.incident_id,
+                "title": grp.title,
+                "category": grp.category,
+                "department": grp.department,
+                "train_number": grp.train_number_norm or "—",
+                "coach_number": grp.coach_number_norm or "—",
+                "status": grp.status,
+                "complaint_count": len(members),
+                "affected_passengers": max(1, len(reg_pax) + anon_pax),
+            })
+        top_incidents.sort(key=lambda item: (item["status"] != "Open", -item["complaint_count"]))
     return {
         "total_complaints": total,
         "open_complaints": active_query.count(),
@@ -137,6 +167,15 @@ def dashboard_metrics(
         "sla_metrics": {
             "overdue_complaints": sla_overdue_count,
             "auto_escalated_complaints": sla_auto_escalated_count,
+        },
+        "incident_metrics": {
+            "total_incident_groups": len(incident_groups),
+            "active_incident_groups": sum(1 for g in incident_groups if g.status == "Open"),
+            "grouped_complaints": grouped_complaints_count,
+            "pending_duplicate_suggestions": pending_dup_count,
+            "confirmed_duplicate_suggestions": confirmed_dup_count,
+            "rejected_duplicate_suggestions": rejected_dup_count,
+            "top_incidents": top_incidents[:10],
         },
         "note": "Metrics are calculated from this prototype database, not official Rail Madad data.",
     }
