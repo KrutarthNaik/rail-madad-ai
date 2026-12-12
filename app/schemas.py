@@ -56,6 +56,12 @@ class ComplaintOut(BaseModel):
     corrected_by: str | None = None
     corrected_at: datetime | None = None
     correction_reason: str | None = None
+    sla_deadline: datetime | None = None
+    sla_remaining_seconds: int | None = None
+    sla_overdue: bool = False
+    sla_status: str = "not_set"
+    sla_escalated_at: datetime | None = None
+    sla_escalation_reason: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -118,6 +124,12 @@ class ComplaintTrackingOut(BaseModel):
     progress_percent: int
     status_history: list[ComplaintStatusHistoryOut] = Field(default_factory=list)
     attachments: list[ComplaintAttachmentOut] = Field(default_factory=list)
+    sla_deadline: datetime | None = None
+    sla_remaining_seconds: int | None = None
+    sla_overdue: bool = False
+    sla_status: str = "not_set"
+    sla_escalated_at: datetime | None = None
+    sla_escalation_reason: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -136,6 +148,19 @@ class InAppNotificationOut(BaseModel):
 class StatusUpdate(BaseModel):
     status: str = Field(min_length=2, max_length=40)
     human_reviewed: bool = True
+
+
+class SLAPolicyUpdate(BaseModel):
+    Critical: int = Field(ge=1, le=43200)
+    High: int = Field(ge=1, le=43200)
+    Medium: int = Field(ge=1, le=43200)
+    Low: int = Field(ge=1, le=43200)
+
+
+class SLAPolicyOut(BaseModel):
+    deadlines_minutes: dict[str, int]
+    is_prototype_target: bool = True
+    disclaimer: str
 
 
 class AICorrectionIn(BaseModel):

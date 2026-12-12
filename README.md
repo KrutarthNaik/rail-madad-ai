@@ -163,6 +163,16 @@ AI_LOCAL_FILES_ONLY=true
 
 If an optional package, local model, system dependency, or media decoder is unavailable, the service records a processing note and continues where possible. Passengers can review the extracted text and suggested category, severity, department, and summary before submitting. Confidence values are rule-based triage signals, not measured model accuracy; uncertain predictions are marked for human review.
 
+### SLA targets and scheduled automatic escalation
+
+Default prototype SLA targets are **Critical: 15 min**, **High: 60 min**, **Medium: 4 hours (240 min)**, and **Low: 24 hours (1440 min)** (configurable via `SLA_*_MINUTES` in `.env` or by an admin via `/api/admin/sla-policy`). **These are demonstration targets only, not official Indian Railways response guarantees.**
+
+The SLA check job (`scripts/run_sla_check.py` and `/api/cron/sla`) is idempotent and excludes `Resolved` and `Closed` complaints. **Automatic escalation only runs when an external scheduler is configured and verified:**
+
+- **Local (Windows Task Scheduler / cron):** Run `.venv\Scripts\python scripts\run_sla_check.py` (or `python scripts/run_sla_check.py` in a cron entry such as `*/5 * * * *`) every 1–5 minutes.
+- **Docker Compose:** Schedule `docker compose exec -T rail-madad-ai python scripts/run_sla_check.py` via host `cron` or a `systemd` timer every 1–5 minutes.
+- **Serverless / Vercel:** Set a strong `CRON_SECRET` (16+ characters) in Vercel environment variables and configure a cron job (Vercel Cron or external scheduler) to call `POST /api/cron/sla` with header `Authorization: Bearer <CRON_SECRET>`.
+
 ## 4. Test the application
 
 ```bash

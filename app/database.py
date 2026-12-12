@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import os
 
 from sqlalchemy import create_engine, inspect, text
@@ -106,3 +107,57 @@ def migrate_hitl_correction_schema() -> None:
             "ai_predicted_department = department "
             "WHERE ai_predicted_category IS NULL"
         ))
+
+
+def migrate_sla_schema() -> None:
+    """Add SLA deadline/escalation fields and backfill existing complaints without replacing records."""
+    from app.models import SLAPolicy
+
+    SLAPolicy.__table__.create(bind=engine, checkfirst=True)
+    columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
+    timestamp_type = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
+    additions = {
+        "sla_deadline": timestamp_type,
+        "sla_escalated_at": timestamp_type,
+        "sla_escalation_reason": "VARCHAR(240)",
+    }
+    with engine.begin() as connection:
+        for name, definition in additions.items():
+            if name not in columns:
+                connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {name} {definition}"))
+        indexes = {index["name"] for index in inspect(connection).get_indexes("complaints")}
+        if "ix_complaints_sla_deadline" not in indexes:
+            connection.execute(text("CREATE INDEX ix_complaints_sla_deadline ON complaints (sla_deadline)"))
+        if "created_at" in columns and "severity" in columns:
+            defaults = {
+                "Critical": settings.sla_critical_minutes,
+                "High": settings.sla_high_minutes,
+                "Medium": settings.sla_medium_minutes,
+                "Low": settings.sla_low_minutes,
+            }
+            rows = connection.execute(text(
+                "SELECT id, severity, created_at FROM complaints WHERE sla_deadline IS NULL AND created_at IS NOT NULL"
+            )).fetchall()
+            for row_id, severity, raw_created in rows:
+                if isinstance(raw_created, str):
+                    try:
+                        created_dt = datetime.fromisoformat(raw_created.replace("Z", "+00:00"))
+                    except ValueError:
+                        continue
+                elif isinstance(raw_created, datetime):
+                    created_dt = raw_created
+                else:
+                    continue
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=timezone.utc)
+                else:
+                    created_dt = created_dt.astimezone(timezone.utc)
+                deadline_dt = created_dt + timedelta(minutes=int(defaults.get(severity, defaults["Medium"])))
+                if engine.dialect.name == "sqlite":
+                    deadline_val: datetime | str = deadline_dt.replace(tzinfo=None)
+                else:
+                    deadline_val = deadline_dt
+                connection.execute(
+                    text("UPDATE complaints SET sla_deadline = :deadline WHERE id = :row_id"),
+                    {"deadline": deadline_val, "row_id": row_id},
+                )

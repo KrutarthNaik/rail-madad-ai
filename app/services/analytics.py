@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Complaint, ComplaintStatusHistory, StaffUser
+from app.services.sla import as_utc
 
 
 def dashboard_metrics(
@@ -91,6 +92,13 @@ def dashboard_metrics(
         if orig_dept != item.department:
             field_changes["Department"] += 1
         orig_cat_counts[orig_cat] = orig_cat_counts.get(orig_cat, 0) + 1
+    as_of_utc = as_utc(as_of)
+    sla_overdue_count = sum(
+        1
+        for item in active_query.filter(Complaint.sla_deadline.isnot(None)).all()
+        if (dl := as_utc(item.sla_deadline)) is not None and dl <= as_of_utc
+    )
+    sla_auto_escalated_count = base.filter(Complaint.sla_escalated_at.isnot(None)).count()
     return {
         "total_complaints": total,
         "open_complaints": active_query.count(),
@@ -100,6 +108,7 @@ def dashboard_metrics(
         "resolved_complaints": resolved,
         "critical_complaints": critical,
         "overdue_complaints": overdue,
+        "sla_overdue_complaints": sla_overdue_count,
         "overdue_days": overdue_days,
         "average_resolution_hours": average_resolution_hours,
         "resolution_rate_percent": round((resolved / total) * 100, 1) if total else 0,
@@ -124,6 +133,10 @@ def dashboard_metrics(
             "agreement_rate_percent": round(((human_reviewed_count - corrected_count) / human_reviewed_count) * 100, 1) if human_reviewed_count else None,
             "field_change_breakdown": [{"label": k, "count": v} for k, v in field_changes.items() if v > 0],
             "corrections_by_original_category": [{"label": k, "count": v} for k, v in sorted(orig_cat_counts.items())],
+        },
+        "sla_metrics": {
+            "overdue_complaints": sla_overdue_count,
+            "auto_escalated_complaints": sla_auto_escalated_count,
         },
         "note": "Metrics are calculated from this prototype database, not official Rail Madad data.",
     }

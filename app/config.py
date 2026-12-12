@@ -33,6 +33,11 @@ class Settings:
     vercel_deployment: bool = os.getenv("VERCEL", "").lower() == "1"
     blob_store_id: str = os.getenv("BLOB_STORE_ID", "")
     journey_provider: str = os.getenv("JOURNEY_PROVIDER", "disabled").strip().lower()
+    sla_critical_minutes: int = int(os.getenv("SLA_CRITICAL_MINUTES", "15"))
+    sla_high_minutes: int = int(os.getenv("SLA_HIGH_MINUTES", "60"))
+    sla_medium_minutes: int = int(os.getenv("SLA_MEDIUM_MINUTES", "240"))
+    sla_low_minutes: int = int(os.getenv("SLA_LOW_MINUTES", "1440"))
+    cron_secret: str = os.getenv("CRON_SECRET", "").strip()
 
 
 @lru_cache

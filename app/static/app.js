@@ -36,6 +36,30 @@ function escapeHtml(value = '') {
   return String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 }
 
+function formatDurationMinutes(seconds) {
+  const absMins = Math.max(1, Math.round(Math.abs(seconds) / 60));
+  if (absMins < 60) return `${absMins}m`;
+  const hours = Math.floor(absMins / 60);
+  const mins = absMins % 60;
+  return mins ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+function renderSlaBadge(item) {
+  if (!item || !item.sla_status || item.sla_status === 'not_set') return '';
+  if (item.sla_status === 'completed') return '<span class="sla-pill completed">SLA completed</span>';
+  const remaining = Number(item.sla_remaining_seconds);
+  if (item.sla_status === 'overdue') {
+    const label = Number.isFinite(remaining) ? `Overdue by ${formatDurationMinutes(remaining)}` : 'SLA overdue';
+    return `<span class="sla-pill overdue">${escapeHtml(label)}</span>`;
+  }
+  if (item.sla_status === 'due_soon') {
+    const label = Number.isFinite(remaining) ? `Due in ${formatDurationMinutes(remaining)}` : 'SLA due soon';
+    return `<span class="sla-pill due_soon">${escapeHtml(label)}</span>`;
+  }
+  const label = Number.isFinite(remaining) ? `${formatDurationMinutes(remaining)} left` : 'On track';
+  return `<span class="sla-pill on_track">${escapeHtml(label)}</span>`;
+}
+
 function formatBytes(bytes) {
   const size = Number(bytes) || 0;
   if (size <= 0) return 'Size unknown';
@@ -246,6 +270,7 @@ function renderResult(item) {
       <div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div>
     </div>
     <p class="result-summary">${escapeHtml(item.ai_summary || '')}</p>
+    ${item.sla_deadline ? `<p class="micro-copy">Prototype SLA target: ${renderSlaBadge(item)} (due ${escapeHtml(new Date(item.sla_deadline).toLocaleString())}; not an official guarantee)</p>` : ''}
     <p class="micro-copy">Mode: ${escapeHtml(modeLabel)} · Evidence: ${escapeHtml((item.ai_evidence_sources || []).join(', ') || 'none')} · Rule signal: ${Number(item.ai_confidence || 0).toFixed(2)} · Method: ${escapeHtml(item.ai_method)}. Scores are triage signals, not measured model accuracy.</p>
     ${reviewWarning}
     ${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}`;
@@ -482,7 +507,7 @@ function renderComplaints(items) {
     <td>${escapeHtml(item.complaint_id)}</td>
     <td><b>${escapeHtml(item.category)}</b> ${badges}<br><span>${escapeHtml(item.subcategory)}</span><br><span>${escapeHtml((item.description || item.ai_summary || '').slice(0, 66))}${(item.description || '').length > 66 ? '…' : ''}</span><div class="evidence-row-actions"><button type="button" class="evidence-toggle" data-toggle-details="${escapeHtml(item.complaint_id)}" data-toggle-label="${escapeHtml(toggleLabel)}" aria-expanded="false">${escapeHtml(toggleLabel)}</button></div></td>
     <td>${escapeHtml(item.train_number || '—')} / ${escapeHtml(item.coach_number || '—')}</td>
-    <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></td>
+    <td><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span>${renderSlaBadge(item) ? `<div class="sla-cell-meta">${renderSlaBadge(item)}${item.sla_escalated_at ? ' <span class="hitl-badge review">Auto-escalated</span>' : ''}</div>` : ''}</td>
     <td>${escapeHtml(item.department)}</td>
     <td>${staffRole === 'admin' ? `<select class="assignee-select" data-assignment-id="${escapeHtml(item.complaint_id)}"><option value="">Unassigned</option>${staffUsers.filter(user => user.role==='staff' && user.enabled && user.available && user.department===item.department).map(user => `<option value="${escapeHtml(user.username)}" ${user.username===item.assigned_to?'selected':''}>${escapeHtml(user.username)}</option>`).join('')}</select>` : escapeHtml(item.assigned_to || 'Unassigned')}</td>
     <td>${staffRole === 'viewer' ? escapeHtml(item.status) : `<select class="status-select" data-status-id="${escapeHtml(item.complaint_id)}"><option value="${escapeHtml(item.status)}">${escapeHtml(item.status)}</option>${(transitions[item.status] || []).map(s => `<option>${escapeHtml(s)}</option>`).join('')}</select>`}</td>
@@ -503,7 +528,10 @@ function renderComplaints(items) {
       const cell = detailRow.querySelector('td');
       if (rowItem && cell) {
         const evidenceHtml = (rowItem.attachments && rowItem.attachments.length) ? renderEvidenceViewer(rowItem.complaint_id, rowItem.attachments) : '';
-        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${renderCorrectionPanel(rowItem)}${evidenceHtml}</div>`;
+        const slaLine = rowItem.sla_deadline
+          ? `<p class="micro-copy"><b>SLA target:</b> ${escapeHtml(new Date(rowItem.sla_deadline).toLocaleString())} · ${renderSlaBadge(rowItem)}${rowItem.sla_escalation_reason ? ` · <b>Escalation reason:</b> ${escapeHtml(rowItem.sla_escalation_reason)}` : ''}</p>`
+          : '';
+        cell.innerHTML = `<div class="complaint-detail-panel"><p class="result-summary"><b>Full description:</b> ${escapeHtml(rowItem.description || rowItem.ai_summary || 'No text description provided.')}</p>${slaLine}${renderCorrectionPanel(rowItem)}${evidenceHtml}</div>`;
         bindEvidenceViewer(cell);
         const form = cell.querySelector('[data-correction-form]');
         if (form) {
@@ -569,6 +597,10 @@ function renderAudit(items) {
       summary = `corrected AI on <b>${escapeHtml(item.complaint_id || 'record')}</b> → <b>${escapeHtml(details.to.category || '')} / ${escapeHtml(details.to.severity || '')}</b>`;
     } else if (item.action === 'reviewed_data_exported') {
       summary = `exported <b>${escapeHtml(String(details.count ?? 0))}</b> reviewed records (${escapeHtml(details.format || 'json')})`;
+    } else if (item.action === 'complaint_sla_escalated') {
+      summary = `auto-escalated <b>${escapeHtml(item.complaint_id || 'record')}</b> (SLA ${escapeHtml(details.severity || '')} expired)`;
+    } else if (item.action === 'sla_policy_updated') {
+      summary = 'updated prototype <b>SLA deadline targets</b>';
     }
     return `<div class="audit-item"><span><b>${escapeHtml(item.actor)}</b> ${summary}</span><small>${escapeHtml(new Date(item.created_at).toLocaleString())}</small></div>`;
   }).join('') : 'No staff actions recorded.';
@@ -579,9 +611,10 @@ async function refreshDashboard() {
   $('#dashboard-message').className = 'dashboard-message';
   try {
     const reviewQueueParam = staffRole === 'admin' ? `&review_queue=${encodeURIComponent($('#filter-review-queue')?.value || '')}` : '';
+    const slaOverdueParam = `&sla_overdue=${encodeURIComponent($('#filter-sla')?.value || '')}`;
     const [metrics, complaints, audit] = await Promise.all([
       api('/api/analytics'),
-      api(`/api/complaints?paginated=true&page=${dashboardPage}&page_size=20&q=${encodeURIComponent($('#filter-search').value)}&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&category=${encodeURIComponent($('#filter-category').value)}&department=${encodeURIComponent($('#filter-department').value)}&unassigned=${$('#filter-unassigned').value}${reviewQueueParam}`),
+      api(`/api/complaints?paginated=true&page=${dashboardPage}&page_size=20&q=${encodeURIComponent($('#filter-search').value)}&status=${encodeURIComponent($('#filter-status').value)}&severity=${encodeURIComponent($('#filter-severity').value)}&category=${encodeURIComponent($('#filter-category').value)}&department=${encodeURIComponent($('#filter-department').value)}&unassigned=${$('#filter-unassigned').value}${slaOverdueParam}${reviewQueueParam}`),
       api('/api/audit?limit=20')
     ]);
     $('#metric-total').textContent = metrics.total_complaints;
@@ -590,7 +623,7 @@ async function refreshDashboard() {
     $('#metric-progress').textContent = metrics.in_progress_complaints;
     $('#metric-resolved').textContent = metrics.resolved_complaints;
     $('#metric-critical').textContent = metrics.critical_complaints;
-    $('#metric-overdue').textContent = metrics.overdue_complaints;
+    $('#metric-overdue').textContent = metrics.sla_overdue_complaints ?? metrics.overdue_complaints;
     $('#metric-resolution-time').textContent = metrics.average_resolution_hours == null ? '—' : `${metrics.average_resolution_hours} h`;
     $('#metric-rate').textContent = `${metrics.resolution_rate_percent}%`;
     renderBars($('#category-chart'), metrics.category_breakdown);
@@ -646,7 +679,7 @@ function startNotificationPolling() {
 }
 
 $('#refresh-btn').addEventListener('click', refreshDashboard);
-['#filter-status','#filter-severity','#filter-category','#filter-department','#filter-unassigned','#filter-review-queue'].forEach(selector => $(selector)?.addEventListener('change', () => { dashboardPage = 1; refreshDashboard(); }));
+['#filter-status','#filter-severity','#filter-category','#filter-department','#filter-unassigned','#filter-sla','#filter-review-queue'].forEach(selector => $(selector)?.addEventListener('change', () => { dashboardPage = 1; refreshDashboard(); }));
 ['json','csv'].forEach(fmt => $(`#export-reviewed-${fmt}`)?.addEventListener('click', async () => {
   try {
     const response = await fetch(`/api/admin/reviewed-export?format=${fmt}`);
@@ -679,11 +712,58 @@ function setStaffView(signedIn, username = '') {
   document.querySelectorAll('#staff-login input').forEach(input => input.classList.toggle('hidden', signedIn));
   $('#staff-auth-message').textContent = signedIn ? `Signed in as ${username} · ${staffRole}.` : 'Sign in to view complaints and analytics.';
   $('#staff-user-admin').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
+  $('#staff-sla-admin')?.classList.toggle('hidden', !signedIn || staffRole !== 'admin');
   $('#staff-notification-panel').classList.toggle('hidden', !signedIn);
   $('#filter-unassigned').classList.toggle('hidden', !signedIn || staffRole !== 'admin');
   $('#filter-review-queue')?.classList.toggle('hidden', !signedIn || staffRole !== 'admin');
   $('#export-reviewed-actions')?.classList.toggle('hidden', !signedIn || staffRole !== 'admin');
 }
+
+async function loadSlaPolicy() {
+  if (staffRole !== 'admin') return;
+  try {
+    const data = await api('/api/sla/policy');
+    const form = $('#sla-policy-form');
+    if (form && data.deadlines_minutes) {
+      for (const sev of ['Critical','High','Medium','Low']) {
+        if (form.elements[sev] && data.deadlines_minutes[sev] != null) form.elements[sev].value = data.deadlines_minutes[sev];
+      }
+    }
+    if (data.disclaimer) $('#sla-policy-disclaimer').textContent = `${data.disclaimer} Automatic escalation requires an external scheduler.`;
+  } catch (_) {}
+}
+
+$('#sla-policy-form')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const fd = new FormData(event.currentTarget);
+  const msg = $('#sla-policy-message');
+  try {
+    await api('/api/admin/sla-policy', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        Critical: Number(fd.get('Critical')),
+        High: Number(fd.get('High')),
+        Medium: Number(fd.get('Medium')),
+        Low: Number(fd.get('Low')),
+      }),
+    });
+    msg.textContent = 'Saved prototype SLA targets for new complaints.';
+  } catch (error) { msg.textContent = error.message; }
+});
+
+$('#sla-run-btn')?.addEventListener('click', async () => {
+  const btn = $('#sla-run-btn');
+  const msg = $('#sla-policy-message');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/admin/sla/run', {method: 'POST'});
+    msg.textContent = `SLA check complete: ${res.escalated_count} escalated (${res.notifications_created} notifications created).`;
+    await refreshDashboard();
+    await refreshNotifications();
+  } catch (error) { msg.textContent = error.message; }
+  finally { btn.disabled = false; }
+});
 
 function updateStaffLoginButton() {
   const form = $('#staff-login');
@@ -710,7 +790,7 @@ $('#staff-login').addEventListener('submit', async event => {
     setStaffView(true, user.username);
     window.location.hash = 'staff';
     startNotificationPolling();
-    if (staffRole === 'admin') await loadStaffUsers();
+    if (staffRole === 'admin') { await loadStaffUsers(); await loadSlaPolicy(); }
     await refreshDashboard();
   } catch (error) {
     message.textContent = error.message;
@@ -809,7 +889,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
       window.location.hash = 'staff';
       startNotificationPolling();
       setPassengerView(false);
-      if (staffRole === 'admin') await loadStaffUsers();
+      if (staffRole === 'admin') { await loadStaffUsers(); await loadSlaPolicy(); }
       await refreshDashboard();
     } else {
       setStaffView(false);
@@ -828,8 +908,8 @@ $('#track-form').addEventListener('submit', async (event) => {
   resultEl.textContent = 'Looking up complaint…';
   try {
     const item = await api(`/api/complaints/${encodeURIComponent(id)}`);
-    const timeline = (item.status_history || []).map(entry => `<div class="status-history-item"><span><b>${escapeHtml(entry.to_status)}</b>${entry.from_status ? ` <small>from ${escapeHtml(entry.from_status)}</small>` : ''}</span><small>${escapeHtml(new Date(entry.created_at).toLocaleString())}</small></div>`).join('');
-    resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span></b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>Last updated</small><b>${escapeHtml(new Date(item.updated_at).toLocaleString())}</b></div></div><div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div><div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}<form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
+    const timeline = (item.status_history || []).map(entry => `<div class="status-history-item"><span><b>${escapeHtml(entry.to_status)}</b>${entry.from_status ? ` <small>from ${escapeHtml(entry.from_status)}</small>` : ''}${entry.note ? ` <small>· ${escapeHtml(entry.note)}</small>` : ''}</span><small>${escapeHtml(new Date(entry.created_at).toLocaleString())}</small></div>`).join('');
+    resultEl.innerHTML = `<div class="track-summary"><div><small>Complaint ID</small><b>${escapeHtml(item.complaint_id)}</b></div><div><small>Current status</small><b>${escapeHtml(item.status)}</b></div><div><small>Department / assigned staff</small><b>${escapeHtml(item.department)} · ${escapeHtml(item.assigned_to || 'Awaiting assignment')}</b></div><div><small>Priority &amp; SLA target</small><b><span class="priority ${escapeHtml(item.severity)}">${escapeHtml(item.severity)}</span> ${renderSlaBadge(item)}</b></div><div><small>Submitted</small><b>${escapeHtml(new Date(item.created_at).toLocaleString())}</b></div><div><small>SLA target / Last updated</small><b>${escapeHtml(item.sla_deadline ? new Date(item.sla_deadline).toLocaleString() : new Date(item.updated_at).toLocaleString())}</b></div></div><div class="progress-track"><div class="progress-label"><b>Resolution progress</b><span>${Number(item.progress_percent) || 0}%</span></div><progress max="100" value="${Number(item.progress_percent) || 0}"></progress></div><div class="status-history"><b>Status history</b>${timeline || '<p class="micro-copy">No status events are available.</p>'}</div>${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}<form id="feedback-form" class="feedback-form"><input name="feedback" placeholder="Share feedback about the handling of this complaint" required maxlength="2000"/><button class="update-btn" type="submit">Send feedback</button></form><div id="feedback-message" class="micro-copy"></div>`;
     bindEvidenceViewer(resultEl);
     $('#feedback-form').addEventListener('submit', async (feedbackEvent) => {
       feedbackEvent.preventDefault();

@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 import csv
 from datetime import date, datetime, timedelta, timezone
+import hmac
 import io
 from pathlib import Path
 import re
@@ -13,18 +14,19 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
-from sqlalchemy import or_, text
+from sqlalchemy import case, or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_journey_schema
-from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, StaffUser
-from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_journey_schema, migrate_sla_schema
+from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintStatusHistory, InAppNotification, PassengerUser, SLAPolicy, StaffUser
+from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
 from app.services.classifier import CATEGORY_RULES
 from app.services.routing import ROUTING_CONTACTS, route_complaint
+from app.services.sla import SLA_DISCLAIMER, calculate_sla_deadline, compute_sla_fields, get_sla_policy, run_sla_escalations, update_sla_policy
 from app.services.assignment import choose_staff
 from app.services.notifications import add_notification, notify_staff_of_escalation
 from app.services.uploads import (
@@ -69,6 +71,7 @@ async def lifespan(app: FastAPI):
     migrate_assignment_schema()
     migrate_ai_prediction_schema()
     migrate_hitl_correction_schema()
+    migrate_sla_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -484,6 +487,10 @@ async def create_complaint(
     if result["processing_notes"]:
         summary += " Processing: " + ", ".join(result["processing_notes"]) + "."
 
+    now = datetime.now(timezone.utc)
+    sla_policy = get_sla_policy(db)
+    sla_deadline = calculate_sla_deadline(now, classification.severity, sla_policy)
+
     complaint = Complaint(
         complaint_id=complaint_id,
         passenger_user_id=passenger.id,
@@ -525,6 +532,9 @@ async def create_complaint(
         ai_summary=summary,
         status="Assigned" if assignee else "Submitted",
         human_reviewed=False,
+        sla_deadline=sla_deadline,
+        created_at=now,
+        updated_at=now,
     )
     # `assignee` is selected against current active workload before inserting the case.
     complaint.assigned_to = assignee.username if assignee else None
@@ -562,7 +572,7 @@ async def create_complaint(
                 path.unlink(missing_ok=True)
         raise HTTPException(500, "The complaint could not be saved. Please retry your submission.") from exc
     db.refresh(complaint)
-    return complaint
+    return _serialize_complaint_out(complaint, now=now)
 
 
 def _get_authorized_complaint(complaint_id: str, request: Request, db: Session) -> Complaint:
@@ -599,7 +609,7 @@ def _serialize_complaint_attachments(complaint: Complaint) -> list[ComplaintAtta
     return [ComplaintAttachmentOut(id=0, filename=filename, media_type=media_type, content_type=content_type, size_bytes=size_bytes)]
 
 
-def _serialize_complaint_out(complaint: Complaint) -> ComplaintOut:
+def _serialize_complaint_out(complaint: Complaint, *, now: datetime | None = None) -> ComplaintOut:
     out = ComplaintOut.model_validate(complaint)
     if not out.attachments and complaint.media_path:
         out.attachments = _serialize_complaint_attachments(complaint)
@@ -611,6 +621,9 @@ def _serialize_complaint_out(complaint: Complaint) -> ComplaintOut:
         out.ai_predicted_severity = complaint.severity
     if out.ai_predicted_department is None:
         out.ai_predicted_department = complaint.department
+    sla_info = compute_sla_fields(complaint, now=now)
+    for key, value in sla_info.items():
+        setattr(out, key, value)
     return out
 
 
@@ -641,6 +654,7 @@ def list_complaints(
     to_date: date | None = None,
     unassigned: bool = False,
     review_queue: str | None = Query(default=None),
+    sla_overdue: bool = False,
     paginated: bool = False,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
@@ -697,13 +711,35 @@ def list_complaints(
             query = query.filter(or_(low_conf_filter, Complaint.ai_corrected.is_(True)))
         else:
             raise HTTPException(422, detail="review_queue must be one of: all, low_confidence, corrected")
-    query = query.order_by(Complaint.priority_score.desc(), Complaint.created_at.desc())
+    now_utc = datetime.now(timezone.utc)
+    dialect_name = db.bind.dialect.name if db.bind is not None else engine.dialect.name
+    now_db = now_utc.replace(tzinfo=None) if dialect_name == "sqlite" else now_utc
+    is_active_expr = case((Complaint.status.notin_(("Resolved", "Closed")), 1), else_=0)
+    is_sla_overdue_expr = case(
+        ((Complaint.status.notin_(("Resolved", "Closed"))) & Complaint.sla_deadline.isnot(None) & (Complaint.sla_deadline <= now_db), 1),
+        else_=0,
+    )
+    deadline_null_last = case((Complaint.sla_deadline.is_(None), 1), else_=0)
+    if sla_overdue:
+        query = query.filter(
+            Complaint.status.notin_(("Resolved", "Closed")),
+            Complaint.sla_deadline.isnot(None),
+            Complaint.sla_deadline <= now_db,
+        )
+    query = query.order_by(
+        is_active_expr.desc(),
+        is_sla_overdue_expr.desc(),
+        Complaint.priority_score.desc(),
+        deadline_null_last.asc(),
+        Complaint.sla_deadline.asc(),
+        Complaint.created_at.desc(),
+    )
     if paginated:
         total = query.order_by(None).count()
         items = query.offset((page - 1) * page_size).limit(page_size).all()
-        return {"items": [_serialize_complaint_out(item) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
+        return {"items": [_serialize_complaint_out(item, now=now_utc) for item in items], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
     items = query.offset((page - 1) * limit).limit(limit).all()
-    return [_serialize_complaint_out(item) for item in items]
+    return [_serialize_complaint_out(item, now=now_utc) for item in items]
 
 
 @app.get("/api/complaints/{complaint_id}", response_model=ComplaintTrackingOut)
@@ -722,6 +758,7 @@ def get_complaint(complaint_id: str, request: Request, db: Session = Depends(get
         "progress_percent": STATUS_PROGRESS.get(complaint.status, 0),
         "status_history": history,
         "attachments": _serialize_complaint_attachments(complaint),
+        **compute_sla_fields(complaint),
         "created_at": complaint.created_at,
         "updated_at": complaint.updated_at,
     }
@@ -845,7 +882,7 @@ def update_status(complaint_id: str, payload: StatusUpdate, request: Request, db
             notify_staff_of_escalation(db, complaint)
     db.commit()
     db.refresh(complaint)
-    return complaint
+    return _serialize_complaint_out(complaint)
 
 
 @app.patch("/api/complaints/{complaint_id}/assignment", response_model=ComplaintOut)
@@ -880,7 +917,7 @@ def update_assignment(complaint_id: str, payload: AssignmentUpdate, request: Req
         add_notification(db, complaint, "assigned", "Complaint assigned", message, passenger=True, staff_username=payload.assigned_to)
     db.commit()
     db.refresh(complaint)
-    return complaint
+    return _serialize_complaint_out(complaint)
 
 
 @app.get("/api/complaints/{complaint_id}/assignment-history")
@@ -945,6 +982,9 @@ def correct_ai_prediction(complaint_id: str, payload: AICorrectionIn, request: R
     complaint.severity = severity
     complaint.priority_score = SEVERITY_PRIORITY[severity]
     complaint.department = department
+    now = datetime.now(timezone.utc)
+    if severity != prev_sev and complaint.status not in ("Resolved", "Closed"):
+        complaint.sla_deadline = calculate_sla_deadline(complaint.created_at or now, severity, get_sla_policy(db))
 
     if department != prev_dept and complaint.status not in ("Resolved", "Closed"):
         still_eligible = False
@@ -980,7 +1020,7 @@ def correct_ai_prediction(complaint_id: str, payload: AICorrectionIn, request: R
                         staff_username=new_assignee,
                     )
 
-    now = datetime.now(timezone.utc)
+    now = complaint.updated_at or datetime.now(timezone.utc)
     complaint.human_reviewed = True
     complaint.manual_review_required = False
     complaint.ai_corrected = (
@@ -1185,6 +1225,37 @@ def chatbot(payload: ChatRequest, request: Request):
     return reply_to_passenger(payload.message, payload.train_number, payload.coach_number)
 
 
+@app.get("/api/sla/policy", response_model=SLAPolicyOut)
+def get_sla_targets(request: Request, db: Session = Depends(get_db)):
+    current_identity(request, db)
+    return {"deadlines_minutes": get_sla_policy(db), "is_prototype_target": True, "disclaimer": SLA_DISCLAIMER}
+
+
+@app.put("/api/admin/sla-policy", response_model=SLAPolicyOut)
+def save_sla_targets(payload: SLAPolicyUpdate, request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin")
+    updated = update_sla_policy(db, payload.model_dump(), actor.username)
+    return {"deadlines_minutes": updated, "is_prototype_target": True, "disclaimer": SLA_DISCLAIMER}
+
+
+@app.post("/api/admin/sla/run")
+def run_sla_check_admin(request: Request, db: Session = Depends(get_db)):
+    actor = require_roles(request, db, "admin")
+    return run_sla_escalations(db, actor=actor.username)
+
+
+@app.api_route("/api/cron/sla", methods=["GET", "POST"])
+def run_sla_check_cron(request: Request, db: Session = Depends(get_db)):
+    if len(settings.cron_secret) < 16:
+        raise HTTPException(503, "CRON_SECRET is not configured for scheduled SLA execution.")
+    auth_header = request.headers.get("authorization", "")
+    prefix = "Bearer "
+    token = auth_header[len(prefix):] if auth_header.startswith(prefix) else ""
+    if not token or not hmac.compare_digest(token, settings.cron_secret):
+        raise HTTPException(401, "Invalid cron authorization token.")
+    return run_sla_escalations(db, actor="sla_cron")
+
+
 @app.get("/api/config")
 def public_config(db: Session = Depends(get_db)):
     return {
@@ -1194,6 +1265,8 @@ def public_config(db: Session = Depends(get_db)):
         "supported_formats": list(ALLOWED_EXTENSIONS.keys()),
         "categories": sorted(ALLOWED_CATEGORIES, key=lambda c: (c == "Other", c)),
         "departments": list(ROUTING_CONTACTS),
+        "sla_targets_minutes": get_sla_policy(db),
+        "sla_disclaimer": SLA_DISCLAIMER,
         "optional_capabilities": {
             "clip_image_model_enabled": settings.enable_clip,
             "whisper_audio_transcription_enabled": settings.enable_whisper,
