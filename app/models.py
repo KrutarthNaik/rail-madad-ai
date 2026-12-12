@@ -254,3 +254,18 @@ class PassengerUser(Base):
     auth_version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class MaintenanceRecommendationAction(Base):
+    __tablename__ = "maintenance_recommendation_actions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    recommendation_key: Mapped[str] = mapped_column(String(160), unique=True, index=True)
+    train_number: Mapped[str] = mapped_column(String(40), index=True)
+    coach_number: Mapped[str] = mapped_column(String(40), index=True)
+    category: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    reason: Mapped[str] = mapped_column(String(500))
+    acted_by: Mapped[str] = mapped_column(String(120))
+    acted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    incident_count_at_action: Mapped[int] = mapped_column(Integer, default=0)

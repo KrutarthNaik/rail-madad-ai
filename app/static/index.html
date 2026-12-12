@@ -132,7 +132,21 @@
         <div id="dashboard-message" class="micro-copy" role="status"></div>
         <div class="card table-card"><div class="table-header"><div><strong>Complaints</strong><small>Search, filter and manage authorized cases</small></div><div class="filters"><input id="filter-search" type="search" placeholder="Search ID, issue, train…"/><select id="filter-status"><option value="">All statuses</option><option>Submitted</option><option>Under Review</option><option>Assigned</option><option>In Progress</option><option>Resolved</option><option>Closed</option><option>Escalated</option></select><select id="filter-severity"><option value="">All priorities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option></select><select id="filter-category"><option value="">All categories</option><option>Cleanliness</option><option>Coach Maintenance</option><option>Electrical</option><option>Water Supply</option><option>Staff Behaviour</option><option>Security</option><option>Catering</option><option>Medical Assistance</option><option>Other</option></select><select id="filter-department"><option value="">All departments</option></select><select id="filter-unassigned"><option value="">All assignments</option><option value="true">Unassigned queue</option></select><select id="filter-sla"><option value="">All SLA states</option><option value="true">SLA overdue</option></select><select id="filter-grouping"><option value="">All grouping</option><option value="pending_suggestions">Duplicate suggestions</option><option value="grouped">Grouped incidents</option></select><select id="filter-review-queue" class="hidden"><option value="">All AI states</option><option value="all">AI review queue</option><option value="low_confidence">Low-confidence unreviewed</option><option value="corrected">AI corrected</option></select></div></div><div class="table-scroll"><table><thead><tr><th>Complaint ID</th><th>Issue</th><th>Train / Coach</th><th>Priority</th><th>Department</th><th>Assigned staff</th><th>Status</th><th>Action</th></tr></thead><tbody id="complaint-rows"><tr><td colspan="8" class="empty-state">No complaints submitted yet.</td></tr></tbody></table></div><div class="pagination-controls"><button id="page-prev" class="update-btn" type="button">Previous</button><span id="page-label">Page 1 of 1</span><button id="page-next" class="update-btn" type="button">Next</button></div></div>
         <div class="card recurring-card hidden" id="incident-groups-card"><div><strong>Grouped incidents</strong><small id="incident-stats-caption">Confirmed incident clusters preserve every passenger's individual complaint record.</small></div><div id="incident-groups-list" class="recurring-list">No grouped incidents yet.</div></div>
-        <div class="card recurring-card"><div><strong>Recurring issue watch</strong><small>Patterns with two or more complaints for the same train, coach and category.</small></div><div id="recurring-list" class="recurring-list">No recurring patterns detected yet.</div></div>
+        <div class="card recurring-card" id="maintenance-intel-card">
+          <div>
+            <strong>Proactive maintenance intelligence (rule-based)</strong>
+            <small id="maintenance-disclaimer">Rule-based heuristic aggregation across cleanliness, electrical, water supply and mechanical complaints — not trained predictive maintenance.</small>
+            <div class="maint-controls">
+              <label>Window <select id="maintenance-window"><option value="7">7 days</option><option value="14">14 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></label>
+              <label class="user-enabled"><input type="checkbox" id="maintenance-show-dismissed" checked /> Show dismissed</label>
+            </div>
+            <small id="maintenance-summary-caption" class="micro-copy"></small>
+          </div>
+          <div class="maint-panels">
+            <div id="flagged-coaches-list" class="flagged-coaches"></div>
+            <div id="recurring-list" class="recurring-list">No recurring maintenance issues detected yet.</div>
+          </div>
+        </div>
         <div class="card audit-card"><div><strong>Recent staff activity</strong><small>Recorded complaint status and review changes.</small></div><div id="audit-list" class="audit-list">No staff actions recorded.</div></div>
       </section>
     </main>

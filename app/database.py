@@ -209,3 +209,10 @@ def migrate_verified_resolution_schema() -> None:
         ):
             if col_name not in attachment_columns:
                 connection.execute(text(f"ALTER TABLE complaint_attachments ADD COLUMN {col_name} {ddl}"))
+
+
+def migrate_maintenance_schema() -> None:
+    """Create proactive maintenance action tracking table without altering existing records."""
+    from app.models import MaintenanceRecommendationAction
+
+    MaintenanceRecommendationAction.__table__.create(bind=engine, checkfirst=True)

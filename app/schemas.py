@@ -384,3 +384,23 @@ class AuditLogOut(BaseModel):
     complaint_id: str | None
     details: str
     created_at: datetime
+
+
+class MaintenanceActionIn(BaseModel):
+    recommendation_key: str = Field(min_length=3, max_length=160)
+    status: str = Field(pattern=r"^(acknowledged|dismissed)$")
+    reason: str = Field(min_length=5, max_length=500)
+    window_days: int | None = Field(default=None, ge=1, le=365)
+
+
+class MaintenanceActionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    recommendation_key: str
+    train_number: str
+    coach_number: str
+    category: str
+    status: str
+    reason: str
+    acted_by: str
+    acted_at: datetime
+    incident_count_at_action: int

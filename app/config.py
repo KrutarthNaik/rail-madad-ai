@@ -44,6 +44,9 @@ class Settings:
     eta_min_samples: int = int(os.getenv("ETA_MIN_SAMPLES", "3"))
     eta_min_duration_minutes: float = float(os.getenv("ETA_MIN_DURATION_MINUTES", "1.0"))
     eta_max_duration_days: int = int(os.getenv("ETA_MAX_DURATION_DAYS", "30"))
+    maintenance_window_days: int = int(os.getenv("MAINTENANCE_WINDOW_DAYS", "30"))
+    maintenance_min_incidents: int = int(os.getenv("MAINTENANCE_MIN_INCIDENTS", "2"))
+    maintenance_coach_flag_incidents: int = int(os.getenv("MAINTENANCE_COACH_FLAG_INCIDENTS", "3"))
 
 
 @lru_cache

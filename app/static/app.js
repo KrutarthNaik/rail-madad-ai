@@ -738,6 +738,8 @@ function renderAudit(items) {
       summary = `resolved linked complaint <b>${escapeHtml(item.complaint_id || 'record')}</b> via ${escapeHtml(details.incident_id || 'incident')}`;
     } else if (item.action === 'complaint_reopened_by_passenger') {
       summary = `reopened <b>${escapeHtml(item.complaint_id || 'record')}</b>`;
+    } else if (item.action === 'maintenance_recommendation_acknowledged' || item.action === 'maintenance_recommendation_dismissed') {
+      summary = `${escapeHtml(details.status || 'reviewed')} maintenance alert <b>${escapeHtml(details.recommendation_key || 'record')}</b>`;
     }
     return `<div class="audit-item"><span><b>${escapeHtml(item.actor)}</b> ${summary}</span><small>${escapeHtml(new Date(item.created_at).toLocaleString())}</small></div>`;
   }).join('') : 'No staff actions recorded.';
@@ -815,8 +817,13 @@ async function refreshDashboard() {
     $('#page-prev').disabled = complaints.page <= 1;
     $('#page-next').disabled = complaints.page >= dashboardPages;
     renderAudit(audit);
-    const recurring = $('#recurring-list');
-    recurring.innerHTML = metrics.recurring_patterns.length ? metrics.recurring_patterns.map(item => `<div class="recurring-item"><span><b>${escapeHtml(item.category)}</b> · Train ${escapeHtml(item.train_number)} / Coach ${escapeHtml(item.coach_number)}</span><strong>${item.complaint_count} reports</strong></div>`).join('') : 'No recurring patterns detected yet.';
+    const maintWindow = $('#maintenance-window')?.value || '30';
+    const showDismissed = $('#maintenance-show-dismissed')?.checked ?? true;
+    let maintData = metrics.maintenance_intelligence || null;
+    if (maintWindow !== '30' || !showDismissed) {
+      maintData = await api(`/api/maintenance/recommendations?window_days=${encodeURIComponent(maintWindow)}&include_dismissed=${showDismissed ? 'true' : 'false'}`);
+    }
+    renderMaintenanceIntelligence(maintData);
     const incMetrics = metrics.incident_metrics || {};
     const incCaption = $('#incident-stats-caption');
     if (incCaption) {
@@ -865,6 +872,98 @@ function startNotificationPolling() {
 }
 
 $('#refresh-btn').addEventListener('click', refreshDashboard);
+['#maintenance-window','#maintenance-show-dismissed'].forEach(selector => $(selector)?.addEventListener('change', reloadMaintenanceIntelligence));
+
+function renderMaintenanceIntelligence(maint) {
+  const flaggedEl = $('#flagged-coaches-list');
+  const recEl = $('#recurring-list');
+  const captionEl = $('#maintenance-summary-caption');
+  if (!recEl) return;
+  if (!maint) {
+    if (flaggedEl) flaggedEl.innerHTML = '';
+    recEl.innerHTML = 'No recurring maintenance issues detected yet.';
+    return;
+  }
+  const summary = maint.summary || {};
+  if (captionEl) {
+    captionEl.textContent = `${maint.window_days}-day window · ${summary.open_recommendations || 0} open · ${summary.flagged_coaches_count || 0} flagged coaches · ${summary.distinct_incidents || 0} incidents (${summary.affected_passengers || 0} pax).`;
+  }
+  if (flaggedEl) {
+    const flagged = maint.flagged_coaches || [];
+    flaggedEl.innerHTML = flagged.length
+      ? `<div class="maint-subhead"><strong>Coaches flagged for inspection</strong><small>${flagged.length} coach${flagged.length === 1 ? '' : 'es'} crossing rule thresholds</small></div>` + flagged.map(fc => `<div class="flagged-coach-card"><div><b>Train ${escapeHtml(fc.train_number)} · Coach ${escapeHtml(fc.coach_number)}</b> <span class="priority ${fc.coach_risk_score >= 75 ? 'Critical' : (fc.coach_risk_score >= 55 ? 'High' : 'Medium')}">Risk ${Number(fc.coach_risk_score)}/100</span><div class="maint-meta">${escapeHtml((fc.categories_affected || []).join(', '))} · ${fc.incident_count} distinct incident${fc.incident_count === 1 ? '' : 's'} · ${fc.affected_passengers} affected passenger${fc.affected_passengers === 1 ? '' : 's'}</div><small class="micro-copy">${escapeHtml((fc.flag_reasons || []).join(' · '))}</small></div></div>`).join('')
+      : '';
+  }
+  const recs = maint.recommendations || [];
+  if (!recs.length) {
+    recEl.innerHTML = summary.dismissed_hidden ? `No open maintenance recommendations (${summary.dismissed_hidden} dismissed hidden).` : 'No recurring maintenance recommendations in this window.';
+    return;
+  }
+  recEl.innerHTML = recs.map(rec => {
+    const sb = rec.score_breakdown || {};
+    const statusBadge = rec.retriggered_after_dismissal
+      ? '<span class="hitl-badge review">Retriggered after dismissal</span>'
+      : (rec.review_status === 'acknowledged'
+          ? '<span class="hitl-badge corrected">Acknowledged</span>'
+          : (rec.review_status === 'dismissed' ? '<span class="hitl-badge">Dismissed</span>' : ''));
+    const dupNote = rec.grouped_duplicate_complaints > 0
+      ? ` (${rec.complaint_count} total reports · ${rec.grouped_duplicate_complaints} grouped duplicate)`
+      : '';
+    const evidenceIds = (rec.recent_complaint_ids || []).join(', ');
+    const groupIds = (rec.incident_group_ids || []).length ? ` · Groups: ${rec.incident_group_ids.join(', ')}` : '';
+    const subStr = (rec.top_subcategories || []).map(s => `${s.subcategory} (${s.count})`).join(', ');
+    const reviewNote = rec.review_reason
+      ? `<p class="micro-copy"><b>Admin decision (${escapeHtml(rec.reviewed_by || 'admin')}):</b> ${escapeHtml(rec.review_reason)}</p>`
+      : '';
+    const actionForm = staffRole === 'admin'
+      ? `<form class="maint-action-form" data-maint-key="${escapeHtml(rec.recommendation_key)}"><input name="reason" placeholder="Inspection work-order note or dismissal reason (min 5 chars)" required minlength="5" maxlength="500" /><button type="button" class="update-btn" data-maint-action="acknowledged">Acknowledge</button><button type="button" class="attachment-remove" data-maint-action="dismissed">Dismiss</button></form><small class="micro-copy maint-action-msg"></small>`
+      : '';
+    return `<div class="maint-card ${rec.review_status === 'dismissed' && !rec.retriggered_after_dismissal ? 'is-dismissed' : ''}">
+      <div class="maint-head"><span><b>${escapeHtml(rec.category)}</b> (${escapeHtml(rec.problem_type || '')}) · Train ${escapeHtml(rec.train_number)} / Coach ${escapeHtml(rec.coach_number)} ${statusBadge}</span><span class="priority ${escapeHtml(rec.risk_level)}">Risk ${Number(rec.risk_score)}/100 · ${escapeHtml(rec.risk_level)}</span></div>
+      <div class="maint-meta"><b>${rec.incident_count}</b> distinct incident${rec.incident_count === 1 ? '' : 's'} · <b>${rec.affected_passengers}</b> affected passenger${rec.affected_passengers === 1 ? '' : 's'}${escapeHtml(dupNote)} · ${rec.distinct_occurrence_dates} occurrence day${rec.distinct_occurrence_dates === 1 ? '' : 's'}</div>
+      <div class="maint-meta">Score breakdown: Frequency ${Number(sb.frequency_score || 0)}/40 · Severity ${Number(sb.severity_score || 0)}/35 · Recurrence ${Number(sb.recurrence_score || 0)}/25</div>
+      <p class="maint-rec"><b>Inspection recommendation:</b> ${escapeHtml(rec.recommendation)}</p>
+      <p class="micro-copy"><b>Supporting evidence:</b> ${escapeHtml(subStr || 'N/A')} · IDs: ${escapeHtml(evidenceIds)}${escapeHtml(groupIds)}</p>
+      ${reviewNote}${actionForm}
+    </div>`;
+  }).join('');
+  recEl.querySelectorAll('[data-maint-action]').forEach(btn => btn.addEventListener('click', async () => {
+    const form = btn.closest('.maint-action-form');
+    const msg = form?.nextElementSibling;
+    const reason = form?.elements.reason?.value.trim() || '';
+    if (reason.length < 5) {
+      if (msg) msg.textContent = 'Enter at least 5 characters explaining your inspection or dismissal decision.';
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await api('/api/admin/maintenance/recommendations/action', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          recommendation_key: form.dataset.maintKey,
+          status: btn.dataset.maintAction,
+          reason,
+          window_days: Number($('#maintenance-window')?.value || 30),
+        }),
+      });
+      await reloadMaintenanceIntelligence();
+    } catch (error) {
+      if (msg) msg.textContent = error.message;
+      btn.disabled = false;
+    }
+  }));
+}
+
+async function reloadMaintenanceIntelligence() {
+  if (!staffRole) return;
+  try {
+    const windowDays = $('#maintenance-window')?.value || '30';
+    const showDismissed = $('#maintenance-show-dismissed')?.checked ?? true;
+    const data = await api(`/api/maintenance/recommendations?window_days=${encodeURIComponent(windowDays)}&include_dismissed=${showDismissed ? 'true' : 'false'}`);
+    renderMaintenanceIntelligence(data);
+  } catch (_) {}
+}
 ['#filter-status','#filter-severity','#filter-category','#filter-department','#filter-unassigned','#filter-sla','#filter-grouping','#filter-review-queue'].forEach(selector => $(selector)?.addEventListener('change', () => { dashboardPage = 1; refreshDashboard(); }));
 ['json','csv'].forEach(fmt => $(`#export-reviewed-${fmt}`)?.addEventListener('click', async () => {
   try {

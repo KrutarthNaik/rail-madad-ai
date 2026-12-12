@@ -81,6 +81,7 @@ def dashboard_metrics(
     staff_workload = query_staff_workload_rows(db, staff_username=staff_username)
     settings = get_settings()
     from app.services.estimation import summarize_valid_samples
+    from app.services.maintenance import build_maintenance_intelligence
     resolution_estimate_metrics = summarize_valid_samples(
         completed_rows,
         resolved_at_by_id,
@@ -88,6 +89,11 @@ def dashboard_metrics(
         min_samples=settings.eta_min_samples,
         min_duration_minutes=settings.eta_min_duration_minutes,
         max_duration_days=settings.eta_max_duration_days,
+    )
+    maintenance_intelligence = build_maintenance_intelligence(
+        db,
+        staff_username=staff_username,
+        as_of=as_of,
     )
     review_threshold = settings.ai_review_threshold
     low_conf_filter = Complaint.human_reviewed.is_(False) & (
@@ -191,6 +197,7 @@ def dashboard_metrics(
             "auto_escalated_complaints": sla_auto_escalated_count,
         },
         "resolution_estimate_metrics": resolution_estimate_metrics,
+        "maintenance_intelligence": maintenance_intelligence,
         "incident_metrics": {
             "total_incident_groups": len(incident_groups),
             "active_incident_groups": sum(1 for g in incident_groups if g.status == "Open"),

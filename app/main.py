@@ -17,9 +17,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import case, or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_sla_schema, migrate_verified_resolution_schema
-from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, PassengerUser, SLAPolicy, StaffUser
-from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_sla_schema, migrate_verified_resolution_schema
+from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, MaintenanceRecommendationAction, PassengerUser, SLAPolicy, StaffUser
+from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, MaintenanceActionIn, MaintenanceActionOut, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
@@ -39,6 +39,7 @@ from app.services.estimation import (
     get_estimation_context,
     invalidate_estimation_cache,
 )
+from app.services.maintenance import build_maintenance_intelligence, record_maintenance_recommendation_action
 from app.services.routing import ROUTING_CONTACTS, route_complaint
 from app.services.sla import SLA_DISCLAIMER, calculate_sla_deadline, compute_sla_fields, get_sla_policy, run_sla_escalations, update_sla_policy
 from app.services.assignment import choose_staff
@@ -89,6 +90,7 @@ async def lifespan(app: FastAPI):
     migrate_sla_schema()
     migrate_incident_grouping_schema()
     migrate_verified_resolution_schema()
+    migrate_maintenance_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -1767,6 +1769,39 @@ def submit_feedback(complaint_id: str, payload: FeedbackIn, request: Request, db
 def analytics(request: Request, db: Session = Depends(get_db)):
     actor = require_roles(request, db, "admin", "staff", "viewer")
     return dashboard_metrics(db, staff_username=actor.username if actor.role == "staff" else None)
+
+
+@app.get("/api/maintenance/recommendations")
+def maintenance_recommendations(
+    request: Request,
+    window_days: int = Query(default=settings.maintenance_window_days, ge=1, le=365),
+    include_dismissed: bool = Query(default=True),
+    db: Session = Depends(get_db),
+):
+    actor = require_roles(request, db, "admin", "staff", "viewer")
+    return build_maintenance_intelligence(
+        db,
+        staff_username=actor.username if actor.role == "staff" else None,
+        window_days=window_days,
+        include_dismissed=include_dismissed,
+    )
+
+
+@app.post("/api/admin/maintenance/recommendations/action", response_model=MaintenanceActionOut)
+def maintenance_recommendation_action(
+    payload: MaintenanceActionIn,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    actor = require_roles(request, db, "admin")
+    return record_maintenance_recommendation_action(
+        db,
+        recommendation_key=payload.recommendation_key,
+        status=payload.status,
+        reason=payload.reason,
+        actor_username=actor.username,
+        window_days=payload.window_days,
+    )
 
 
 @app.get("/api/audit", response_model=list[AuditLogOut])
