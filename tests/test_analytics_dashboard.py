@@ -68,6 +68,10 @@ def test_analytics_calculates_status_overdue_resolution_feedback_and_workload(da
     assert metrics["in_progress_complaints"] == 1
     assert metrics["resolved_complaints"] == 2
     assert metrics["critical_complaints"] == 1
+    assert metrics["unassigned_complaints"] == 1
+    assert metrics["reopened_complaints"] == 0
+    assert len(metrics["daily_trend"]) == 14
+    assert sum(day["count"] for day in metrics["daily_trend"]) == 5
     assert metrics["overdue_complaints"] == 1
     assert metrics["average_resolution_hours"] == 72.0
     assert metrics["feedback_count"] == 2

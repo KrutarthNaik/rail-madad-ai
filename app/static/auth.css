@@ -1,17 +1,18 @@
-/* Scoped Authentication Styles — Rail Madad AI */
+/* Scoped Authentication Styles — Rail Madad AI (RailFlow) */
 .auth-shell {
-  --auth-navy: #0F172A;
+  --auth-navy: #102A43;
   --auth-blue: #2563EB;
   --auth-blue-hover: #1D4ED8;
   --auth-teal: #0D9488;
   --auth-bg: #F8FAFC;
   --auth-surface: #FFFFFF;
   --auth-surface-muted: #F1F5F9;
-  --auth-text: #0F172A;
-  --auth-text-secondary: #64748B;
+  --auth-text: #102A43;
+  --auth-text-secondary: #475569;
+  --auth-text-muted: #64748B;
   --auth-border: #CBD5E1;
   --auth-border-subtle: #E2E8F0;
-  --auth-error: #DC2626;
+  --auth-error: #B91C1C;
   --auth-error-bg: #FEF2F2;
   --auth-success: #15803D;
   --auth-success-bg: #F0FDF4;

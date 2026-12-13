@@ -157,6 +157,28 @@ def dashboard_metrics(
                 "affected_passengers": max(1, len(reg_pax) + anon_pax),
             })
         top_incidents.sort(key=lambda item: (item["status"] != "Open", -item["complaint_count"]))
+    unassigned_complaints = active_query.filter(Complaint.assigned_to.is_(None)).count()
+    reopened_complaints = base.filter(Complaint.reopen_count > 0).count()
+    trend_end = as_utc(as_of).date()
+    trend_start = trend_end - timedelta(days=13)
+    trend_counts: dict[str, int] = {}
+    recent_rows = base.with_entities(Complaint.created_at).filter(
+        Complaint.created_at >= datetime.combine(trend_start, datetime.min.time())
+    ).all()
+    for (created_dt,) in recent_rows:
+        if created_dt is None:
+            continue
+        day_key = as_utc(created_dt).date().isoformat()
+        trend_counts[day_key] = trend_counts.get(day_key, 0) + 1
+    daily_trend = []
+    for offset in range(14):
+        day = trend_start + timedelta(days=offset)
+        day_key = day.isoformat()
+        daily_trend.append({
+            "date": day_key,
+            "label": day.strftime("%d %b"),
+            "count": trend_counts.get(day_key, 0),
+        })
     return {
         "total_complaints": total,
         "open_complaints": active_query.count(),
@@ -165,11 +187,14 @@ def dashboard_metrics(
         "in_progress_complaints": in_progress,
         "resolved_complaints": resolved,
         "critical_complaints": critical,
+        "unassigned_complaints": unassigned_complaints,
+        "reopened_complaints": reopened_complaints,
         "overdue_complaints": overdue,
         "sla_overdue_complaints": sla_overdue_count,
         "overdue_days": overdue_days,
         "average_resolution_hours": average_resolution_hours,
         "resolution_rate_percent": round((resolved / total) * 100, 1) if total else 0,
+        "daily_trend": daily_trend,
         "category_breakdown": [{"label": k, "count": v} for k, v in categories],
         "department_breakdown": [{"label": k, "count": v} for k, v in departments],
         "severity_breakdown": [{"label": k, "count": v} for k, v in severities],

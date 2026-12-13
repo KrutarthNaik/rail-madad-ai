@@ -3,40 +3,43 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Rail Madad AI | Complaint Management</title>
+  <title>Rail Madad AI | Passenger Assistance &amp; Grievance Control</title>
   <link rel="stylesheet" href="/static/styles.css" />
   <link rel="stylesheet" href="/static/auth.css" />
 </head>
 <body>
+  <!-- ======================================================================
+       Authentication Shell (Passenger Login / Registration & Staff / Admin)
+       ====================================================================== -->
   <section id="auth-shell" class="auth-shell" aria-label="Sign in to Rail Madad AI">
     <aside class="auth-brand-panel" aria-hidden="false">
       <div class="auth-logo">
         <span class="auth-logo-mark" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="4"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="M8 21l2-4"/><path d="M16 21l-2-4"/><circle cx="8.5" cy="14" r="1"/><circle cx="15.5" cy="14" r="1"/></svg>
         </span>
-        <span class="auth-logo-text"><strong>Rail Madad AI</strong><small>Passenger grievance &amp; support</small></span>
+        <span class="auth-logo-text"><strong>Rail Madad AI</strong><small>RailFlow Grievance &amp; Support</small></span>
       </div>
 
       <div class="auth-brand-body">
         <svg class="auth-illustration" viewBox="0 0 360 156" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <rect x="0.5" y="0.5" width="359" height="155" rx="12" fill="#1E293B" stroke="#334155"/>
-          <path d="M28 122H332" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
-          <path d="M44 134H316" stroke="#0D9488" stroke-width="2" stroke-linecap="round" stroke-opacity="0.75"/>
-          <path d="M44 58C44 49.16 51.16 42 60 42H262C276 42 292 49 304 64L323 89C327 94 328 100 326 105C324 108 320 110 315 110H60C51.16 110 44 102.84 44 94V58Z" fill="#0F172A" stroke="#475569" stroke-width="1.5"/>
+          <rect x="0.5" y="0.5" width="359" height="155" rx="12" fill="#163554" stroke="#264C73"/>
+          <path d="M28 122H332" stroke="#335C85" stroke-width="2" stroke-linecap="round"/>
+          <path d="M44 134H316" stroke="#0D9488" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.85"/>
+          <path d="M44 58C44 49.16 51.16 42 60 42H262C276 42 292 49 304 64L323 89C327 94 328 100 326 105C324 108 320 110 315 110H60C51.16 110 44 102.84 44 94V58Z" fill="#102A43" stroke="#64748B" stroke-width="1.5"/>
           <path d="M266 49H288C296 49 305 56 313 68L320 80H266V49Z" fill="#2563EB"/>
           <path d="M273 55H289C295 55 301 60 307 69L310 74H273V55Z" fill="#DBEAFE"/>
-          <rect x="64" y="60" width="38" height="20" rx="4" fill="#334155"/>
-          <rect x="112" y="60" width="38" height="20" rx="4" fill="#334155"/>
-          <rect x="160" y="60" width="38" height="20" rx="4" fill="#334155"/>
-          <rect x="208" y="60" width="38" height="20" rx="4" fill="#334155"/>
+          <rect x="64" y="60" width="38" height="20" rx="4" fill="#264C73"/>
+          <rect x="112" y="60" width="38" height="20" rx="4" fill="#264C73"/>
+          <rect x="160" y="60" width="38" height="20" rx="4" fill="#264C73"/>
+          <rect x="208" y="60" width="38" height="20" rx="4" fill="#264C73"/>
           <rect x="64" y="92" width="194" height="4" rx="2" fill="#0D9488"/>
-          <circle cx="84" cy="116" r="7" fill="#64748B"/>
-          <circle cx="144" cy="116" r="7" fill="#64748B"/>
-          <circle cx="228" cy="116" r="7" fill="#64748B"/>
-          <circle cx="288" cy="116" r="7" fill="#94A3B8"/>
+          <circle cx="84" cy="116" r="7" fill="#94A3B8"/>
+          <circle cx="144" cy="116" r="7" fill="#94A3B8"/>
+          <circle cx="228" cy="116" r="7" fill="#94A3B8"/>
+          <circle cx="288" cy="116" r="7" fill="#CBD5E1"/>
         </svg>
-        <h2 class="auth-brand-headline">Better journeys.<br>Smarter support.</h2>
-        <p class="auth-brand-copy">Report issues. Track progress. Travel with confidence.</p>
+        <h2 class="auth-brand-headline">Every journey.<br>Every voice matters.</h2>
+        <p class="auth-brand-copy">Report travel issues quickly, follow transparent railway progress, and reach the right operations team.</p>
       </div>
 
       <span class="auth-brand-foot">Unified passenger &amp; railway staff grievance portal</span>
@@ -48,14 +51,14 @@
           <span class="auth-logo-mark" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="4"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="M8 21l2-4"/><path d="M16 21l-2-4"/><circle cx="8.5" cy="14" r="1"/><circle cx="15.5" cy="14" r="1"/></svg>
           </span>
-          <span class="auth-logo-text"><strong>Rail Madad AI</strong><small>Passenger grievance &amp; support</small></span>
+          <span class="auth-logo-text"><strong>Rail Madad AI</strong><small>RailFlow Grievance &amp; Support</small></span>
         </div>
       </div>
 
       <div class="auth-card">
         <div id="auth-offline-notice" class="auth-offline-box hidden" role="status" aria-live="polite">
           <strong>You appear to be offline</strong>
-          <span>Local drafts are saved on this device only and have not reached railway staff. Call <b>139 / 112</b> for emergencies.</span>
+          <span>Local drafts stay on this device only and have not reached railway staff. Call <b>139 / 112</b> for emergencies.</span>
           <button type="button" id="auth-offline-draft-btn" class="auth-secondary-btn">Prepare offline complaint draft</button>
         </div>
 
@@ -155,164 +158,747 @@
     </main>
   </section>
 
-  <div class="shell hidden" id="app-workspace">
-    <header class="topbar">
-      <a class="brand" href="#top"><span class="brand-mark">RM</span><span><strong>Rail Madad AI</strong><small>Intelligent grievance management</small></span></a>
-      <nav><a href="#submit">Submit a complaint</a><a href="#staff">Staff dashboard</a><a href="#assistant">AI assistant</a></nav>
-      <span class="prototype-pill">PROTOTYPE</span>
-    </header>
+  <!-- ======================================================================
+       Unified Application Shell (Passenger / Staff / Admin)
+       ====================================================================== -->
+  <div id="app-workspace" class="app-layout hidden">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
 
-    <main id="top">
-      <section class="hero">
-        <div class="hero-copy">
-          <span class="eyebrow">SMART COMPLAINT MANAGEMENT</span>
-          <h1>Every complaint understood.<br><em>Every issue routed.</em></h1>
-          <p>Submit a photo, video, audio recording or written complaint. AI assists with categorisation, urgency assessment and department routing.</p>
-          <div class="hero-actions"><a class="btn btn-primary" href="#submit">Register a complaint <span>→</span></a><a class="text-link" href="#staff">View staff dashboard</a></div>
-          <div class="hero-note"><span class="pulse"></span> AI-assisted triage · Human-reviewed resolution</div>
+    <aside id="app-sidebar" class="app-sidebar" aria-label="Portal navigation">
+      <div class="sidebar-top">
+        <div class="sidebar-header">
+          <a href="#" class="sidebar-brand" id="sidebar-brand-link">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="4"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="M8 21l2-4"/><path d="M16 21l-2-4"/><circle cx="8.5" cy="14" r="1"/><circle cx="15.5" cy="14" r="1"/></svg>
+            </span>
+            <span class="sidebar-brand-text">
+              <strong>Rail Madad AI</strong>
+              <small id="sidebar-portal-subtitle">Passenger Portal</small>
+            </span>
+          </a>
+          <button type="button" id="sidebar-collapse-btn" class="sidebar-collapse-btn" aria-label="Collapse sidebar" title="Collapse sidebar">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
         </div>
-        <div class="hero-panel">
-          <div class="panel-top"><span>LIVE TRIAGE PREVIEW</span><span class="tiny-dot"></span></div>
-          <div class="preview-icon">✦</div>
-          <div class="preview-title">Multimodal complaint analysis</div>
-          <p>One upload can become a structured, actionable complaint.</p>
-          <div class="preview-steps"><span>01&nbsp; Media</span><b>→</b><span>02&nbsp; AI analysis</span><b>→</b><span>03&nbsp; Routing</span></div>
-          <div class="preview-tags"><span>IMAGE</span><span>VIDEO</span><span>AUDIO</span><span>TEXT</span></div>
-        </div>
-      </section>
 
-      <section class="metrics-strip" id="metrics">
-        <div><strong id="metric-total">—</strong><span>Total complaints</span></div>
-        <div><strong id="metric-pending">—</strong><span>Pending</span></div>
-        <div><strong id="metric-assigned">—</strong><span>Assigned</span></div>
-        <div><strong id="metric-progress">—</strong><span>In progress</span></div>
-        <div><strong id="metric-resolved">—</strong><span>Resolved</span></div>
-        <div><strong id="metric-critical">—</strong><span>Critical open</span></div>
-        <div><strong id="metric-overdue">—</strong><span>SLA overdue</span></div>
-        <div><strong id="metric-resolution-time">—</strong><span>Average resolution time</span></div>
-        <div><strong id="metric-rate">—</strong><span>Resolution rate</span></div>
-      </section>
+        <nav id="sidebar-nav" class="sidebar-nav" aria-label="Primary navigation"></nav>
+      </div>
 
-      <section class="section" id="submit">
-        <div class="section-heading"><div><span class="eyebrow">01 / PASSENGER PORTAL</span><h2>Tell us what happened.</h2><p>Share the issue in the format that is easiest for you.</p></div><span class="section-index">01</span></div>
-        <div id="offline-banner" class="offline-banner hidden" role="status" aria-live="polite"></div>
-        <div class="card passenger-auth" id="passenger-auth">
-          <strong>Passenger session</strong><span id="passenger-auth-message" class="micro-copy">Signed in to submit and track complaints.</span>
-          <button id="passenger-logout" class="update-btn hidden" type="button">Sign out</button>
+      <div class="sidebar-footer">
+        <div id="sidebar-connectivity" class="connectivity-pill" role="status" aria-live="polite">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+          <span class="connectivity-text">Online</span>
         </div>
-        <div class="form-layout hidden" id="passenger-complaint-area">
-          <form id="complaint-form" class="card complaint-form">
-            <div id="draft-edit-banner" class="draft-edit-banner hidden"></div>
-            <div class="form-section-title"><span class="step-number">1</span><div><strong>Journey details</strong><small>Help the team locate you and the issue.</small></div></div>
-            <div class="pnr-lookup"><label>Optional 10-digit PNR (masked)<input id="pnr-value" name="pnr" type="password" inputmode="numeric" autocomplete="off" maxlength="10" placeholder="Enter PNR" /></label><button class="update-btn" id="pnr-lookup" type="button">Check journey details</button><small id="journey-lookup-message" role="status">Verification may be unavailable; you can always enter journey details manually.</small></div>
-            <div class="field-grid">
-              <label>Passenger name<input name="passenger_name" placeholder="Your name" /></label>
-              <label>Contact number<input name="passenger_contact" placeholder="Mobile number (optional)" /></label>
-              <label>Train number <input name="train_number" placeholder="e.g. 12951" /></label>
-              <label>Train name <input name="train_name" placeholder="Train name (optional)" /></label>
-              <label>Coach number <input name="coach_number" placeholder="e.g. B2" /></label>
-              <label>Seat / berth number <input name="seat_number" placeholder="e.g. 35" /></label>
-              <label>Journey date <input name="journey_date" type="date" /></label>
-              <label>Journey from <input name="journey_from" placeholder="Boarding station" /></label>
-              <label>Journey to <input name="journey_to" placeholder="Destination station" /></label>
-            </div>
-            <div class="form-divider"></div>
-            <div class="form-section-title"><span class="step-number">2</span><div><strong>Describe the complaint</strong><small>Write a short description or upload evidence.</small></div></div>
-            <label class="full-field">Complaint description<textarea name="description" rows="4" placeholder="Describe the issue. You can write in English or provide a short summary of what is said in the recording..."></textarea></label>
-            <label class="upload-box" for="media-file"><span class="upload-symbol">↑</span><span><strong>Attach photo, video or audio</strong><small>JPG, PNG, WEBP, MP4, MOV, AVI, MKV, MP3, WAV, M4A, AAC or OGG · Up to 5 files, combined limit <span id="max-upload">25</span> MB</small><small class="file-selected">Choose one or more files. Preview and remove them before submitting.</small></span><input id="media-file" type="file" name="files" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/mp4,audio/ogg,.jpg,.jpeg,.png,.webp,.mp4,.mov,.avi,.mkv,.mp3,.wav,.m4a,.aac,.ogg" /></label>
-            <div id="attachment-list" class="attachment-list hidden" aria-live="polite"></div>
-            <div id="offline-emergency-inline" class="review-warning hidden" role="alert"></div>
-            <div id="ai-preview" class="ai-preview hidden" aria-live="polite"></div>
-            <div class="form-foot"><span>AI output is a recommendation and may require staff verification.</span><div class="form-actions"><button class="update-btn" type="button" id="save-draft-btn">Save draft locally</button><button class="update-btn" type="button" id="analyze-btn">Review AI details</button><button class="btn btn-primary" type="submit" id="submit-btn">Submit complaint <span>→</span></button></div></div>
-            <div id="submit-message" class="message hidden" role="status"></div>
-          </form>
-          <aside class="side-column">
-            <div class="card side-card"><span class="side-icon">✦</span><h3>What happens next?</h3><ol class="next-steps"><li><b>AI analyses</b><span>Media, description and available metadata are checked.</span></li><li><b>Complaint is structured</b><span>Category, urgency and a summary are suggested.</span></li><li><b>Team is identified</b><span>The complaint is routed to a suggested department.</span></li><li><b>Staff take action</b><span>An authorised official reviews and updates progress.</span></li></ol></div>
-            <div class="notice-card"><strong>Need immediate help?</strong><p>For urgent safety or medical emergencies, contact railway staff and the appropriate official emergency channel immediately. Do not wait for AI processing.</p></div>
-          </aside>
-        </div>
-        <div id="result-card" class="card result-card hidden"></div>
-        <div id="offline-queue-card" class="card offline-queue-card hidden" aria-live="polite">
-          <div class="offline-queue-head">
-            <div>
-              <strong>Offline complaint queue (stored on this device)</strong>
-              <small id="offline-queue-note">Drafts stored here remain local on this device and have NOT reached railway staff until status becomes Submitted.</small>
-            </div>
-            <div class="form-actions">
-              <button type="button" class="btn btn-primary" id="sync-queue-btn">Sync queued now</button>
-              <button type="button" class="attachment-remove" id="clear-queue-btn">Delete all drafts</button>
-            </div>
+        <div class="sidebar-user-box">
+          <div class="sidebar-user-meta">
+            <strong id="sidebar-user-name">User</strong>
+            <small id="sidebar-user-role">Passenger</small>
           </div>
-          <p id="offline-queue-message" class="micro-copy"></p>
-          <div id="offline-queue-list" class="offline-queue-list"></div>
+          <button type="button" id="sidebar-logout-btn" class="icon-button" aria-label="Sign out" title="Sign out">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
         </div>
-        <div class="card tracking-card hidden" id="passenger-tracking-card">
-          <div><strong>Track a complaint</strong><small>Enter the complaint ID from your acknowledgment to view its latest status and leave feedback.</small></div>
-          <form id="track-form" class="track-form"><input id="track-id" placeholder="e.g. RM-20261109-ABC123" required /><button class="btn btn-primary" type="submit">Track complaint</button></form>
-          <div id="passenger-notification-panel" class="notification-panel" aria-live="polite"></div>
-          <div id="track-result" class="track-result hidden"></div>
-        </div>
-      </section>
+      </div>
+    </aside>
 
-      <section class="section assistant-section" id="assistant">
-        <div class="section-heading"><div><span class="eyebrow">02 / PASSENGER SUPPORT</span><h2>AI assistant.</h2><p>Get help preparing a complaint and identifying missing journey details.</p></div><span class="section-index">02</span></div>
-        <div class="card assistant-card"><div class="assistant-intro"><div class="assistant-avatar">✦</div><div><strong>Rail Madad virtual assistant</strong><small>Preliminary complaint guidance</small></div></div><div class="chat-messages" id="chat-messages"><div class="chat-bubble bot">Hello. Describe the issue you are facing. I can suggest a preliminary category and tell you which details may be missing.</div></div><form id="chat-form" class="chat-form"><input id="chat-input" placeholder="e.g. The fan in coach B3 is not working..." required /><button class="btn btn-primary" type="submit">Send</button></form><p class="micro-copy">This assistant does not replace railway staff or emergency services.</p></div>
-      </section>
-
-      <section class="section staff-section" id="staff">
-        <div class="section-heading"><div><span class="eyebrow">03 / RAILWAY STAFF CONSOLE</span><h2>Complaint overview.</h2><p>Review AI suggestions, prioritise work and update resolution status.</p></div><span class="section-index">03</span></div>
-        <div id="staff-login-bar" class="card staff-login">
-          <strong>Staff session</strong><span id="staff-auth-message" class="micro-copy">Signed in to manage complaints and analytics.</span>
-          <div class="staff-login-fields"><button class="update-btn hidden" id="staff-logout" type="button">Sign out</button></div>
-        </div>
-        <div id="staff-notification-panel" class="card notification-panel hidden" aria-live="polite"></div>
-        <section id="staff-user-admin" class="card user-admin hidden">
-          <div><strong>Staff accounts</strong><small>Create accounts and change roles or access.</small></div>
-          <form id="staff-user-form" class="staff-user-form"><input name="username" placeholder="Username" required minlength="3"/><input name="password" type="password" placeholder="Temporary password (12+ characters)" required minlength="12"/><select name="role"><option value="staff">Staff</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select><select name="department" id="new-staff-department"><option value="">No department</option></select><label><input name="available" type="checkbox" checked/> Available</label><button class="update-btn" type="submit">Add account</button></form>
-          <div id="staff-user-list" class="staff-user-list"></div>
-        </section>
-        <section id="staff-sla-admin" class="card sla-admin hidden">
-          <div class="card-heading"><div><strong>SLA targets (prototype)</strong><small id="sla-policy-disclaimer">Demonstration targets in minutes — not official railway guarantees. Automatic escalation requires an external scheduler.</small></div><button type="button" class="update-btn" id="sla-run-btn">Run SLA check now</button></div>
-          <form id="sla-policy-form" class="sla-admin-form">
-            <label>Critical (min)<input name="Critical" type="number" min="1" max="43200" value="15" required/></label>
-            <label>High (min)<input name="High" type="number" min="1" max="43200" value="60" required/></label>
-            <label>Medium (min)<input name="Medium" type="number" min="1" max="43200" value="240" required/></label>
-            <label>Low (min)<input name="Low" type="number" min="1" max="43200" value="1440" required/></label>
-            <button class="update-btn" type="submit">Save SLA targets</button>
-          </form>
-          <p id="sla-policy-message" class="micro-copy" role="status"></p>
-        </section>
-        <div class="dashboard-grid">
-          <div class="card chart-card"><div class="card-heading"><div><strong>Complaints by category</strong><small>Based on this prototype's records</small></div><button class="icon-button" id="refresh-btn" title="Refresh data">↻</button></div><div id="category-chart" class="bar-list empty-state">No complaints yet.</div></div>
-          <div class="card chart-card"><div class="card-heading"><div><strong>Priority distribution</strong><small>Urgency proposed by AI rules</small></div></div><div id="severity-chart" class="severity-list empty-state">No complaints yet.</div></div>
-          <div class="card chart-card"><div class="card-heading"><div><strong>Complaints by department</strong><small>Current complaint records</small></div></div><div id="department-chart" class="bar-list empty-state">No complaints yet.</div></div>
-          <div class="card chart-card"><div class="card-heading"><div><strong>Staff active workload</strong><small>Unresolved assigned complaints</small></div></div><div id="workload-chart" class="bar-list empty-state">No staff workload yet.</div></div>
-          <div class="card chart-card"><div class="card-heading"><div><strong>Passenger feedback</strong><small id="satisfaction-caption">Sentiment from submitted feedback</small></div></div><div id="feedback-chart" class="severity-list empty-state">No feedback yet.</div></div>
-          <div class="card chart-card" id="ai-correction-card"><div class="card-heading"><div><strong>AI review &amp; corrections</strong><small id="correction-caption">No human-reviewed cases yet</small></div><div id="export-reviewed-actions" class="hitl-export-actions hidden"><button type="button" class="update-btn" id="export-reviewed-json">Export JSON</button><button type="button" class="update-btn" id="export-reviewed-csv">Export CSV</button></div></div><div id="correction-chart" class="bar-list empty-state">No AI corrections recorded yet.</div></div>
-        </div>
-        <div id="dashboard-message" class="micro-copy" role="status"></div>
-        <div class="card table-card"><div class="table-header"><div><strong>Complaints</strong><small>Search, filter and manage authorized cases</small></div><div class="filters"><input id="filter-search" type="search" placeholder="Search ID, issue, train…"/><select id="filter-status"><option value="">All statuses</option><option>Submitted</option><option>Under Review</option><option>Assigned</option><option>In Progress</option><option>Resolved</option><option>Closed</option><option>Escalated</option></select><select id="filter-severity"><option value="">All priorities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option></select><select id="filter-category"><option value="">All categories</option><option>Cleanliness</option><option>Coach Maintenance</option><option>Electrical</option><option>Water Supply</option><option>Staff Behaviour</option><option>Security</option><option>Catering</option><option>Medical Assistance</option><option>Other</option></select><select id="filter-department"><option value="">All departments</option></select><select id="filter-unassigned"><option value="">All assignments</option><option value="true">Unassigned queue</option></select><select id="filter-sla"><option value="">All SLA states</option><option value="true">SLA overdue</option></select><select id="filter-grouping"><option value="">All grouping</option><option value="pending_suggestions">Duplicate suggestions</option><option value="grouped">Grouped incidents</option></select><select id="filter-review-queue" class="hidden"><option value="">All AI states</option><option value="all">AI review queue</option><option value="low_confidence">Low-confidence unreviewed</option><option value="corrected">AI corrected</option></select></div></div><div class="table-scroll"><table><thead><tr><th>Complaint ID</th><th>Issue</th><th>Train / Coach</th><th>Priority</th><th>Department</th><th>Assigned staff</th><th>Status</th><th>Action</th></tr></thead><tbody id="complaint-rows"><tr><td colspan="8" class="empty-state">No complaints submitted yet.</td></tr></tbody></table></div><div class="pagination-controls"><button id="page-prev" class="update-btn" type="button">Previous</button><span id="page-label">Page 1 of 1</span><button id="page-next" class="update-btn" type="button">Next</button></div></div>
-        <div class="card recurring-card hidden" id="incident-groups-card"><div><strong>Grouped incidents</strong><small id="incident-stats-caption">Confirmed incident clusters preserve every passenger's individual complaint record.</small></div><div id="incident-groups-list" class="recurring-list">No grouped incidents yet.</div></div>
-        <div class="card recurring-card" id="maintenance-intel-card">
-          <div>
-            <strong>Proactive maintenance intelligence (rule-based)</strong>
-            <small id="maintenance-disclaimer">Rule-based heuristic aggregation across cleanliness, electrical, water supply and mechanical complaints — not trained predictive maintenance.</small>
-            <div class="maint-controls">
-              <label>Window <select id="maintenance-window"><option value="7">7 days</option><option value="14">14 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></label>
-              <label class="user-enabled"><input type="checkbox" id="maintenance-show-dismissed" checked /> Show dismissed</label>
-            </div>
-            <small id="maintenance-summary-caption" class="micro-copy"></small>
-          </div>
-          <div class="maint-panels">
-            <div id="flagged-coaches-list" class="flagged-coaches"></div>
-            <div id="recurring-list" class="recurring-list">No recurring maintenance issues detected yet.</div>
+    <div class="app-main-col">
+      <header class="app-topbar">
+        <div class="topbar-left">
+          <button type="button" id="mobile-drawer-btn" class="mobile-drawer-btn" aria-label="Open navigation menu" aria-expanded="false" aria-controls="app-sidebar">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="topbar-titles">
+            <span id="page-breadcrumb" class="page-breadcrumb hidden"></span>
+            <h1 id="page-title" class="page-title" tabindex="-1">Rail Madad AI</h1>
           </div>
         </div>
-        <div class="card audit-card"><div><strong>Recent staff activity</strong><small>Recorded complaint status and review changes.</small></div><div id="audit-list" class="audit-list">No staff actions recorded.</div></div>
-      </section>
-    </main>
-    <footer><span class="brand-mark small-mark">RM</span><span>Rail Madad AI · SIH prototype</span><span class="footer-right">Not an official Indian Railways service</span></footer>
+
+        <div class="topbar-actions">
+          <span id="topbar-connectivity" class="connectivity-pill topbar-connectivity" role="status">Online</span>
+          <button type="button" id="topbar-notif-btn" class="topbar-icon-btn" aria-label="Open notifications">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span id="topbar-notif-count" class="topbar-badge hidden">0</span>
+          </button>
+          <button type="button" id="account-menu-btn" class="account-menu-btn" aria-haspopup="true" aria-expanded="false" aria-controls="account-menu-popover">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span id="account-menu-label">Account</span>
+          </button>
+          <div id="account-menu-popover" class="account-popover hidden" role="menu">
+            <div class="account-popover-meta">
+              <strong id="account-popover-name">Signed in user</strong>
+              <small id="account-popover-role">Role</small>
+            </div>
+            <button type="button" id="global-logout-btn" class="btn btn-secondary btn-sm">Sign out</button>
+          </div>
+        </div>
+      </header>
+
+      <main id="app-main" class="app-main">
+        <!-- ================================================================
+             PASSENGER PORTAL
+             ================================================================ -->
+        <div id="portal-passenger" class="hidden">
+          <!-- Passenger Home -->
+          <section id="view-pax-home" class="portal-view">
+            <div class="hero-banner">
+              <div>
+                <h2 id="pax-welcome-heading">Welcome aboard</h2>
+                <p>Report onboard, station, catering, or safety concerns in four guided steps and follow transparent progress from submission to resolution.</p>
+              </div>
+              <button type="button" id="home-report-cta" class="btn btn-primary">Report an issue →</button>
+            </div>
+
+            <div class="emergency-banner" role="note">
+              <strong>Need urgent safety or medical assistance?</strong>
+              Alert on-board railway staff (TTE / RPF) or call <b>139 / 112</b> immediately. Do not wait for digital complaint triage in an emergency.
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <span class="kpi-label">Active complaints</span>
+                <strong id="pax-kpi-active" class="kpi-value is-blue">0</strong>
+                <span class="kpi-meta">Currently in review or resolution</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Resolved / closed</span>
+                <strong id="pax-kpi-resolved" class="kpi-value is-success">0</strong>
+                <span class="kpi-meta">Completed or awaiting your confirmation</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Local offline drafts</span>
+                <strong id="pax-kpi-drafts" class="kpi-value">0</strong>
+                <span class="kpi-meta">Saved on this device until synced</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Recent complaint updates</h3>
+                  <small>Latest status on your submitted complaints</small>
+                </div>
+                <div class="form-actions">
+                  <button type="button" class="update-btn" data-pax-nav="pax-complaints">View all complaints</button>
+                  <button type="button" class="update-btn" data-pax-nav="pax-assistant">Ask AI assistant</button>
+                </div>
+              </div>
+              <div id="pax-recent-list" class="recent-list">
+                <div class="empty-state">No complaints submitted yet.</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Guided Complaint Registration -->
+          <section id="view-pax-report" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Report an issue</h2>
+                <p>Follow the four short steps below. Your details are preserved automatically if you navigate between steps or lose signal.</p>
+              </div>
+            </div>
+
+            <div id="offline-banner" class="offline-banner hidden" role="status" aria-live="polite"></div>
+            <div id="live-emergency-inline" class="emergency-banner hidden" role="alert"></div>
+
+            <div id="wizard-steps" class="wizard-steps" role="tablist" aria-label="Complaint registration steps">
+              <button type="button" class="wizard-step is-active" data-wizard-tab="1" role="tab" aria-selected="true">
+                <span class="wizard-step-num">1</span>
+                <span class="wizard-step-text"><strong>Issue type</strong><small>Category &amp; quick summary</small></span>
+              </button>
+              <button type="button" class="wizard-step" data-wizard-tab="2" role="tab" aria-selected="false">
+                <span class="wizard-step-num">2</span>
+                <span class="wizard-step-text"><strong>Journey</strong><small>Train, coach &amp; optional PNR</small></span>
+              </button>
+              <button type="button" class="wizard-step" data-wizard-tab="3" role="tab" aria-selected="false">
+                <span class="wizard-step-num">3</span>
+                <span class="wizard-step-text"><strong>Details &amp; media</strong><small>Photo, audio or video proof</small></span>
+              </button>
+              <button type="button" class="wizard-step" data-wizard-tab="4" role="tab" aria-selected="false">
+                <span class="wizard-step-num">4</span>
+                <span class="wizard-step-text"><strong>AI check &amp; submit</strong><small>Review before sending</small></span>
+              </button>
+            </div>
+
+            <div class="report-layout">
+              <form id="complaint-form" class="card" novalidate>
+                <div id="draft-edit-banner" class="draft-edit-banner hidden"></div>
+
+                <!-- Step 1 -->
+                <div class="wizard-pane" data-wizard-pane="1">
+                  <div class="card-head">
+                    <div>
+                      <h3>1. What type of issue are you reporting?</h3>
+                      <small>Select the closest category so we can surface immediate safety guidance when needed.</small>
+                    </div>
+                  </div>
+                  <div id="category-grid" class="category-grid" role="radiogroup" aria-label="Issue category"></div>
+                  <label style="margin-top:16px">Short issue summary (optional here — edit anytime in Step 3)
+                    <input id="wizard-quick-summary" type="text" maxlength="200" placeholder="e.g. No water in coach B2 washroom tap" />
+                  </label>
+                </div>
+
+                <!-- Step 2 -->
+                <div class="wizard-pane hidden" data-wizard-pane="2">
+                  <div class="card-head">
+                    <div>
+                      <h3>2. Journey details</h3>
+                      <small>Enter what you have available so railway staff can locate the exact train and coach.</small>
+                    </div>
+                  </div>
+                  <div class="pnr-lookup">
+                    <label>Optional 10-digit PNR (masked)
+                      <input id="pnr-value" name="pnr" type="password" inputmode="numeric" autocomplete="off" maxlength="10" placeholder="Enter 10-digit PNR" />
+                    </label>
+                    <button class="btn btn-secondary" id="pnr-lookup" type="button">Check journey details</button>
+                    <small id="journey-lookup-message" role="status">PNR lookup may return prototype simulated journey data when no live railway provider is configured; you can always enter details manually.</small>
+                  </div>
+                  <div class="field-grid">
+                    <label>Passenger name<input name="passenger_name" placeholder="Your name (optional)" /></label>
+                    <label>Contact number<input name="passenger_contact" placeholder="Mobile number (optional)" /></label>
+                    <label>Train number<input name="train_number" placeholder="e.g. 12951" /></label>
+                    <label>Train name<input name="train_name" placeholder="Train name (optional)" /></label>
+                    <label>Coach number<input name="coach_number" placeholder="e.g. B2" /></label>
+                    <label>Seat / berth number<input name="seat_number" placeholder="e.g. 35" /></label>
+                    <label>Journey date<input name="journey_date" type="date" /></label>
+                    <label>Boarding station<input name="journey_from" placeholder="From station" /></label>
+                    <label>Destination station<input name="journey_to" placeholder="To station" /></label>
+                  </div>
+                </div>
+
+                <!-- Step 3 -->
+                <div class="wizard-pane hidden" data-wizard-pane="3">
+                  <div class="card-head">
+                    <div>
+                      <h3>3. Describe the problem &amp; attach evidence</h3>
+                      <small>Write a clear description and optionally attach photos, audio, or short video clips.</small>
+                    </div>
+                  </div>
+                  <label>Complaint description
+                    <textarea name="description" rows="4" placeholder="Describe the issue clearly. If attaching audio/video, summarize what is recorded so staff can act faster..."></textarea>
+                  </label>
+                  <label class="upload-box" for="media-file">
+                    <span class="upload-meta">
+                      <span class="upload-symbol" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                      </span>
+                      <span>
+                        <strong>Attach photo, video or audio</strong>
+                        <small>JPG, PNG, WEBP, MP4, MOV, AVI, MKV, MP3, WAV, M4A, AAC or OGG · Up to 5 files, <span id="max-upload">25</span> MB combined</small>
+                      </span>
+                    </span>
+                    <input id="media-file" type="file" name="files" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/mp4,audio/ogg,.jpg,.jpeg,.png,.webp,.mp4,.mov,.avi,.mkv,.mp3,.wav,.m4a,.aac,.ogg" />
+                  </label>
+                  <div id="attachment-list" class="attachment-list hidden" aria-live="polite"></div>
+                  <div id="offline-emergency-inline" class="review-warning hidden" role="alert" style="margin-top:12px"></div>
+                </div>
+
+                <!-- Step 4 -->
+                <div class="wizard-pane hidden" data-wizard-pane="4">
+                  <div class="card-head">
+                    <div>
+                      <h3>4. Review, AI classification &amp; submit</h3>
+                      <small>Run preliminary AI classification on your description and media or submit directly for staff review.</small>
+                    </div>
+                  </div>
+                  <div id="review-summary" class="review-summary-grid"></div>
+                  <div class="form-actions">
+                    <button class="btn btn-secondary" type="button" id="analyze-btn">Preview AI classification</button>
+                    <button class="btn btn-ghost" type="button" id="save-draft-btn">Save draft locally</button>
+                  </div>
+                  <div id="ai-preview" class="ai-preview hidden" aria-live="polite"></div>
+                </div>
+
+                <div id="upload-progress" class="upload-progress hidden" aria-live="polite">
+                  <div class="progress-label"><b id="upload-progress-label">Uploading evidence…</b><span id="upload-progress-pct">0%</span></div>
+                  <progress id="upload-progress-bar" max="100" value="0"></progress>
+                </div>
+
+                <div class="wizard-nav">
+                  <div class="form-actions">
+                    <button type="button" id="wizard-prev-btn" class="btn btn-secondary hidden">← Previous</button>
+                  </div>
+                  <div class="form-actions">
+                    <button type="button" id="wizard-next-btn" class="btn btn-primary">Next step →</button>
+                    <button type="submit" id="submit-btn" class="btn btn-primary hidden">Submit complaint →</button>
+                  </div>
+                </div>
+                <div id="submit-message" class="message hidden" role="status" aria-live="polite"></div>
+              </form>
+
+              <aside class="card" aria-label="Guidance and immediate help">
+                <div class="card-head">
+                  <div>
+                    <h3>How complaints are handled</h3>
+                    <small>AI assists triage; railway staff stay in charge</small>
+                  </div>
+                </div>
+                <ol class="rail-timeline" style="margin-top:8px">
+                  <li class="rail-stop is-done"><span class="rail-station-dot" aria-hidden="true">1</span><div class="rail-stop-card"><div class="rail-stop-top"><strong>Evidence analysis</strong></div><p class="rail-stop-note">Text, photo OCR, audio &amp; video keyframes help suggest category and urgency.</p></div></li>
+                  <li class="rail-stop is-done"><span class="rail-station-dot" aria-hidden="true">2</span><div class="rail-stop-card"><div class="rail-stop-top"><strong>Department routing</strong></div><p class="rail-stop-note">Routed with a prototype SLA target based on urgency.</p></div></li>
+                  <li class="rail-stop is-current"><span class="rail-station-dot" aria-hidden="true">3</span><div class="rail-stop-card"><div class="rail-stop-top"><strong>Verified resolution</strong></div><p class="rail-stop-note">You confirm completion or reopen if unresolved.</p></div></li>
+                </ol>
+                <div class="emergency-banner" style="margin-top:16px">
+                  <strong>Emergency: 139 / 112</strong>
+                  Alert on-board railway staff immediately for medical emergencies, fire, smoke, or security threats.
+                </div>
+              </aside>
+            </div>
+
+            <div id="result-card" class="card hidden" aria-live="polite"></div>
+
+            <div id="offline-queue-card" class="card hidden" aria-live="polite">
+              <div class="card-head">
+                <div>
+                  <h3>Offline complaint queue (stored on this device)</h3>
+                  <small id="offline-queue-note">Local drafts have NOT reached railway staff until status becomes Submitted.</small>
+                </div>
+                <div class="form-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="sync-queue-btn">Sync queued now</button>
+                  <button type="button" class="btn-danger" id="clear-queue-btn">Delete all drafts</button>
+                </div>
+              </div>
+              <p id="offline-queue-message" class="micro-copy"></p>
+              <div id="offline-queue-list" class="offline-queue-list"></div>
+            </div>
+          </section>
+
+          <!-- My Complaints & Railway Journey Timeline Tracking -->
+          <section id="view-pax-complaints" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>My complaints &amp; tracking</h2>
+                <p>Search your submitted complaints or look up any complaint ID from your acknowledgment.</p>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" data-pax-nav="pax-report">+ New complaint</button>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Track by complaint reference ID</h3>
+                  <small>View Railway Journey Timeline, ETA, evidence, and resolution confirmation</small>
+                </div>
+              </div>
+              <form id="track-form" class="track-form">
+                <input id="track-id" placeholder="e.g. RM-20261212-ABC123" aria-label="Complaint reference ID" required />
+                <button class="btn btn-primary" type="submit">Track complaint</button>
+              </form>
+              <div id="track-result" class="hidden" style="margin-top:16px"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Your submitted complaints</h3>
+                  <small>Select any complaint to inspect its timeline and take action</small>
+                </div>
+                <div class="form-actions">
+                  <input id="pax-complaints-search" class="rf-input" style="min-height:38px;margin:0;width:210px" type="search" placeholder="Search ID, train, issue…" aria-label="Search my complaints" />
+                  <select id="pax-complaints-status" class="rf-select" style="min-height:38px;margin:0;width:155px" aria-label="Filter by status">
+                    <option value="">All statuses</option>
+                    <option>Submitted</option><option>Under Review</option><option>Assigned</option>
+                    <option>In Progress</option><option>Resolved</option><option>Closed</option><option>Escalated</option>
+                  </select>
+                </div>
+              </div>
+              <div id="pax-complaints-list" class="recent-list">
+                <div class="empty-state">No complaints submitted yet.</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Passenger Notification Inbox -->
+          <section id="view-pax-updates" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Notifications &amp; updates</h2>
+                <p>Status changes, escalations, and resolution confirmations for your complaints.</p>
+              </div>
+            </div>
+            <div id="passenger-notification-panel" class="card" aria-live="polite"></div>
+          </section>
+
+          <!-- Passenger AI Assistant -->
+          <section id="view-pax-assistant" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Rail Madad assistant</h2>
+                <p>Get help identifying the right category and missing journey details before filing.</p>
+              </div>
+            </div>
+            <div class="card" style="max-width:780px">
+              <div id="assistant-quick-chips" class="chip-row">
+                <button type="button" class="filter-pill" data-chat-prompt="The washroom tap has no water in coach B2">No water in coach</button>
+                <button type="button" class="filter-pill" data-chat-prompt="AC cooling and berth fan are not working">AC / fan issue</button>
+                <button type="button" class="filter-pill" data-chat-prompt="Medical emergency: a passenger is unconscious">Medical emergency</button>
+              </div>
+              <div class="chat-messages" id="chat-messages">
+                <div class="chat-bubble bot">Hello. Describe the issue you are facing. I can suggest a preliminary category and check which journey details may help.</div>
+              </div>
+              <form id="chat-form" class="chat-form">
+                <input id="chat-input" placeholder="e.g. The fan in coach B3 is not working..." aria-label="Ask assistant" required />
+                <button class="btn btn-primary" type="submit">Send</button>
+              </form>
+              <p class="micro-copy">This assistant provides preliminary guidance only and does not replace railway staff or emergency services (139 / 112).</p>
+            </div>
+          </section>
+        </div>
+
+        <!-- ================================================================
+             STAFF / VIEWER OPERATIONS WORKSPACE
+             ================================================================ -->
+        <div id="portal-staff" class="hidden">
+          <section id="view-staff-queue" class="portal-view">
+            <div class="view-header">
+              <div>
+                <h2>Operations work queue</h2>
+                <p>Critical and overdue complaints are surfaced first. Select a case to inspect evidence, AI review, and resolve.</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="staff-refresh-btn">Refresh queue</button>
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card"><span class="kpi-label">Assigned</span><strong id="staff-kpi-assigned" class="kpi-value">0</strong><span class="kpi-meta">Your active &amp; historical cases</span></div>
+              <div class="kpi-card"><span class="kpi-label">Critical open</span><strong id="staff-kpi-critical" class="kpi-value is-critical">0</strong><span class="kpi-meta">Immediate safety or medical attention</span></div>
+              <div class="kpi-card"><span class="kpi-label">SLA overdue</span><strong id="staff-kpi-overdue" class="kpi-value is-warning">0</strong><span class="kpi-meta">Past prototype deadline target</span></div>
+              <div class="kpi-card"><span class="kpi-label">In progress</span><strong id="staff-kpi-progress" class="kpi-value is-blue">0</strong><span class="kpi-meta">Currently being addressed</span></div>
+              <div class="kpi-card"><span class="kpi-label">Resolved</span><strong id="staff-kpi-resolved" class="kpi-value is-success">0</strong><span class="kpi-meta">Resolved or closed</span></div>
+            </div>
+
+            <div id="staff-quick-filters" class="chip-row" role="group" aria-label="Quick work queue filters">
+              <button type="button" class="filter-pill is-active" data-staff-qfilter="all">All assigned</button>
+              <button type="button" class="filter-pill" data-staff-qfilter="critical">Critical</button>
+              <button type="button" class="filter-pill" data-staff-qfilter="overdue">SLA overdue</button>
+              <button type="button" class="filter-pill" data-staff-qfilter="in_progress">In Progress</button>
+              <button type="button" class="filter-pill" data-staff-qfilter="resolved">Resolved</button>
+              <button type="button" class="filter-pill" data-staff-qfilter="duplicates">Duplicate suggestions</button>
+            </div>
+
+            <div class="filters-bar">
+              <input id="staff-filter-search" type="search" placeholder="Search ID, train, coach, issue…" aria-label="Search assigned complaints" />
+              <select id="staff-filter-status" aria-label="Filter status">
+                <option value="">All statuses</option><option>Submitted</option><option>Under Review</option><option>Assigned</option>
+                <option>In Progress</option><option>Resolved</option><option>Closed</option><option>Escalated</option>
+              </select>
+              <select id="staff-filter-category" aria-label="Filter category">
+                <option value="">All categories</option><option>Cleanliness</option><option>Coach Maintenance</option><option>Electrical</option>
+                <option>Water Supply</option><option>Staff Behaviour</option><option>Security</option><option>Catering</option>
+                <option>Medical Assistance</option><option>Other</option>
+              </select>
+            </div>
+
+            <div id="staff-inbox" class="inbox-layout">
+              <div class="inbox-list-pane">
+                <div id="staff-queue-list" class="queue-list">
+                  <div class="empty-state">Loading assigned complaints…</div>
+                </div>
+                <div class="pagination-controls">
+                  <button id="staff-page-prev" class="update-btn" type="button">Previous</button>
+                  <span id="staff-page-label">Page 1 of 1</span>
+                  <button id="staff-page-next" class="update-btn" type="button">Next</button>
+                </div>
+              </div>
+
+              <div class="inbox-detail-pane" id="staff-detail-wrapper">
+                <div class="detail-back-bar">
+                  <button type="button" id="staff-detail-back" class="btn btn-secondary btn-sm">← Back to queue</button>
+                </div>
+                <div id="staff-detail-pane">
+                  <div class="empty-state">Select a complaint from the queue to inspect details, AI findings, evidence, and resolution tools.</div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section id="view-staff-notifications" class="portal-view hidden">
+            <div class="view-header"><div><h2>Staff notifications</h2><p>Assignments, escalations, and passenger reopen alerts.</p></div></div>
+            <div id="staff-notification-panel-staff" class="card" aria-live="polite"></div>
+          </section>
+
+          <section id="view-staff-maintenance" class="portal-view hidden">
+            <div class="view-header"><div><h2>Maintenance intelligence (read-only)</h2><p>Rule-based recurring coach and train alerts across authorized records.</p></div></div>
+            <div id="staff-maintenance-container" class="card"></div>
+          </section>
+        </div>
+
+        <!-- ================================================================
+             ADMIN CONTROL CENTRE
+             ================================================================ -->
+        <div id="portal-admin" class="hidden">
+          <!-- Admin Overview -->
+          <section id="view-admin-overview" class="portal-view">
+            <div class="view-header">
+              <div>
+                <h2>Control centre overview</h2>
+                <p>Live operational metrics computed strictly from database complaint records.</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="refresh-btn" type="button">Refresh metrics</button>
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card"><span class="kpi-label">Total complaints</span><strong id="admin-kpi-total" class="kpi-value">0</strong><span class="kpi-meta" id="admin-kpi-rate">0% resolution rate</span></div>
+              <div class="kpi-card"><span class="kpi-label">Active open</span><strong id="admin-kpi-active" class="kpi-value is-blue">0</strong><span class="kpi-meta">Unresolved queue</span></div>
+              <div class="kpi-card"><span class="kpi-label">Critical open</span><strong id="admin-kpi-critical" class="kpi-value is-critical">0</strong><span class="kpi-meta">Safety &amp; medical priority</span></div>
+              <div class="kpi-card"><span class="kpi-label">Resolved / closed</span><strong id="admin-kpi-resolved" class="kpi-value is-success">0</strong><span class="kpi-meta">Completed cases</span></div>
+              <div class="kpi-card"><span class="kpi-label">Unassigned queue</span><strong id="admin-kpi-unassigned" class="kpi-value is-warning">0</strong><span class="kpi-meta">Awaiting staff owner</span></div>
+              <div class="kpi-card"><span class="kpi-label">Avg resolution</span><strong id="admin-kpi-resolution" class="kpi-value is-teal">—</strong><span class="kpi-meta" id="admin-kpi-satisfaction">No rated feedback yet</span></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Smart Attention Centre</h3>
+                  <small>Select any actionable queue below to jump directly to filtered cases</small>
+                </div>
+              </div>
+              <div id="admin-attention-grid" class="attention-grid"></div>
+            </div>
+
+            <div class="analytics-grid">
+              <div class="card">
+                <div class="card-head"><div><h3>14-day complaint trend</h3><small>Daily intake volume</small></div></div>
+                <div id="overview-trend-chart" class="trend-chart"></div>
+              </div>
+              <div class="card">
+                <div class="card-head"><div><h3>Top categories</h3><small>Distribution across all complaints</small></div></div>
+                <div id="overview-category-chart" class="bar-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Admin Complaint Management -->
+          <section id="view-admin-complaints" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Complaint management</h2>
+                <p>Filter, assign, inspect AI details, review evidence, and manage grouped incidents.</p>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="filters-bar">
+                <input id="filter-search" type="search" placeholder="Search ID, issue, train…" aria-label="Search complaints" />
+                <select id="filter-status" aria-label="Filter status"><option value="">All statuses</option><option>Submitted</option><option>Under Review</option><option>Assigned</option><option>In Progress</option><option>Resolved</option><option>Closed</option><option>Escalated</option></select>
+                <select id="filter-severity" aria-label="Filter severity"><option value="">All priorities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option></select>
+                <select id="filter-category" aria-label="Filter category"><option value="">All categories</option><option>Cleanliness</option><option>Coach Maintenance</option><option>Electrical</option><option>Water Supply</option><option>Staff Behaviour</option><option>Security</option><option>Catering</option><option>Medical Assistance</option><option>Other</option></select>
+                <select id="filter-department" aria-label="Filter department"><option value="">All departments</option></select>
+                <select id="filter-unassigned" aria-label="Filter assignment"><option value="">All assignments</option><option value="true">Unassigned queue</option></select>
+                <select id="filter-sla" aria-label="Filter SLA"><option value="">All SLA states</option><option value="true">SLA overdue</option></select>
+                <select id="filter-grouping" aria-label="Filter duplicate grouping"><option value="">All grouping</option><option value="pending_suggestions">Duplicate suggestions</option><option value="grouped">Grouped incidents</option></select>
+                <select id="filter-review-queue" aria-label="Filter AI review state"><option value="">All AI states</option><option value="all">AI review queue</option><option value="low_confidence">Low-confidence unreviewed</option><option value="corrected">AI corrected</option></select>
+              </div>
+              <div id="dashboard-message" class="micro-copy" role="status"></div>
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Complaint ID</th>
+                      <th>Issue &amp; signals</th>
+                      <th>Train / Coach</th>
+                      <th>Priority &amp; SLA</th>
+                      <th>Department</th>
+                      <th>Assigned staff</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="complaint-rows"><tr><td colspan="8" class="empty-state">No complaints submitted yet.</td></tr></tbody>
+                </table>
+              </div>
+              <div class="pagination-controls">
+                <button id="page-prev" class="update-btn" type="button">Previous</button>
+                <span id="page-label">Page 1 of 1</span>
+                <button id="page-next" class="update-btn" type="button">Next</button>
+              </div>
+            </div>
+
+            <div id="admin-detail-pane" class="card hidden" aria-live="polite"></div>
+
+            <div class="card" id="incident-groups-card">
+              <div class="card-head">
+                <div>
+                  <h3>Grouped incidents</h3>
+                  <small id="incident-stats-caption">Confirmed incident clusters preserve every passenger's individual complaint record.</small>
+                </div>
+              </div>
+              <div id="incident-groups-list" class="recent-list">No grouped incidents yet.</div>
+            </div>
+          </section>
+
+          <!-- Admin Analytics -->
+          <section id="view-admin-analytics" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Analytics &amp; performance</h2>
+                <p>Trends, workload balance, resolution distribution, and passenger feedback across prototype records.</p>
+              </div>
+            </div>
+            <div class="analytics-grid">
+              <div class="card"><div class="card-head"><div><h3>14-day complaint trend</h3><small>Complaints created per day</small></div></div><div id="trend-chart" class="trend-chart"></div></div>
+              <div class="card"><div class="card-head"><div><h3>Resolution performance</h3><small>Historical percentiles &amp; ETA sample health</small></div></div><div id="resolution-perf-summary"></div></div>
+              <div class="card"><div class="card-head"><div><h3>Complaints by category</h3><small>Category distribution</small></div></div><div id="category-chart" class="bar-list empty-state">No complaints yet.</div></div>
+              <div class="card"><div class="card-head"><div><h3>Priority distribution</h3><small>Urgency breakdown</small></div></div><div id="severity-chart" class="severity-list empty-state">No complaints yet.</div></div>
+              <div class="card"><div class="card-head"><div><h3>Complaints by department</h3><small>Operational routing load</small></div></div><div id="department-chart" class="bar-list empty-state">No complaints yet.</div></div>
+              <div class="card"><div class="card-head"><div><h3>Staff active workload</h3><small>Unresolved assigned cases</small></div></div><div id="workload-chart" class="bar-list empty-state">No staff workload yet.</div></div>
+              <div class="card"><div class="card-head"><div><h3>Passenger feedback</h3><small id="satisfaction-caption">Sentiment from closed cases</small></div></div><div id="feedback-chart" class="severity-list empty-state">No feedback yet.</div></div>
+              <div class="card"><div class="card-head"><div><h3>Recurring train &amp; coach issues</h3><small>2+ complaints on the same route unit</small></div></div><div id="recurring-analytics-list" class="recent-list">No recurring patterns yet.</div></div>
+            </div>
+          </section>
+
+          <!-- Admin AI Review & Corrections -->
+          <section id="view-admin-ai-review" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Human-in-the-loop AI review</h2>
+                <p>Inspect low-confidence predictions, preserve original outputs, and export anonymized review records.</p>
+              </div>
+              <div id="export-reviewed-actions" class="form-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="export-reviewed-json">Export JSON</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="export-reviewed-csv">Export CSV</button>
+              </div>
+            </div>
+
+            <div class="analytics-grid">
+              <div class="card" id="ai-correction-card">
+                <div class="card-head">
+                  <div>
+                    <h3>Correction summary</h3>
+                    <small id="correction-caption">No human-reviewed cases yet</small>
+                  </div>
+                </div>
+                <div id="correction-chart" class="bar-list empty-state">No AI corrections recorded yet.</div>
+                <p class="micro-copy">Note: Prototype rule signals &amp; triage confidences are decision-support heuristics, not measured model accuracy.</p>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <h3>AI review queue</h3>
+                    <small>Low-confidence predictions and corrected cases</small>
+                  </div>
+                  <button type="button" class="update-btn" id="open-ai-queue-table-btn">Open in Complaint Management</button>
+                </div>
+                <div id="admin-ai-queue-list" class="recent-list">No complaints currently awaiting AI review.</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Admin Maintenance Intelligence -->
+          <section id="view-admin-maintenance" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Proactive maintenance intelligence</h2>
+                <p>Rule-based heuristic aggregation across cleanliness, electrical, water supply, and mechanical complaints — not trained predictive maintenance.</p>
+              </div>
+            </div>
+            <div class="card" id="maintenance-intel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Inspection risk queue (rule-based)</h3>
+                  <small id="maintenance-summary-caption">Loading window summary…</small>
+                </div>
+                <div class="form-actions">
+                  <label style="display:flex;align-items:center;gap:6px">Window
+                    <select id="maintenance-window" class="assignee-select"><option value="7">7 days</option><option value="14">14 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="maintenance-show-dismissed" checked /> Show dismissed</label>
+                </div>
+              </div>
+              <div class="maint-panel-grid">
+                <div id="flagged-coaches-list"></div>
+                <div id="recurring-list" class="maint-panel-grid">No recurring maintenance issues detected yet.</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Admin Staff Management -->
+          <section id="view-admin-staff" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Staff &amp; access management</h2>
+                <p>Create staff or viewer accounts, assign departments, and manage availability and workload.</p>
+              </div>
+            </div>
+            <section id="staff-user-admin" class="card">
+              <div class="card-head"><div><h3>Add staff account</h3><small>Passwords require at least 12 characters</small></div></div>
+              <form id="staff-user-form" class="staff-user-form">
+                <input name="username" placeholder="Username" required minlength="3" aria-label="Staff username" />
+                <input name="password" type="password" placeholder="Temporary password (12+ chars)" required minlength="12" aria-label="Temporary password" />
+                <select name="role" aria-label="Role"><option value="staff">Staff</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select>
+                <select name="department" id="new-staff-department" aria-label="Department"><option value="">No department</option></select>
+                <label style="display:flex;align-items:center;gap:6px"><input name="available" type="checkbox" checked /> Available</label>
+                <button class="btn btn-primary btn-sm" type="submit">Add account</button>
+              </form>
+              <div class="card-head" style="margin-top:8px"><div><h3>Configured staff directory</h3><small>Changes save per row</small></div></div>
+              <div id="staff-user-list" class="staff-user-list"></div>
+            </section>
+          </section>
+
+          <!-- Admin Audit, Notifications & SLA Settings -->
+          <section id="view-admin-settings" class="portal-view hidden">
+            <div class="view-header">
+              <div>
+                <h2>Audit logs, SLA targets &amp; alerts</h2>
+                <p>Configure prototype severity deadlines, trigger manual SLA checks, and inspect recorded actions.</p>
+              </div>
+            </div>
+
+            <section id="staff-sla-admin" class="card">
+              <div class="card-head">
+                <div>
+                  <h3>SLA targets (prototype)</h3>
+                  <small id="sla-policy-disclaimer">Demonstration targets in minutes — not official railway guarantees. Automatic escalation requires an external scheduler.</small>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="sla-run-btn">Run SLA check now</button>
+              </div>
+              <form id="sla-policy-form" class="sla-admin-form">
+                <label>Critical (min)<input name="Critical" type="number" min="1" max="43200" value="15" required /></label>
+                <label>High (min)<input name="High" type="number" min="1" max="43200" value="60" required /></label>
+                <label>Medium (min)<input name="Medium" type="number" min="1" max="43200" value="240" required /></label>
+                <label>Low (min)<input name="Low" type="number" min="1" max="43200" value="1440" required /></label>
+                <button class="btn btn-primary btn-sm" type="submit">Save SLA targets</button>
+              </form>
+              <p id="sla-policy-message" class="micro-copy" role="status"></p>
+            </section>
+
+            <div id="staff-notification-panel" class="card" aria-live="polite"></div>
+
+            <div class="card">
+              <div class="card-head"><div><h3>Recent audit trail</h3><small>Status updates, escalations, AI corrections, and staff actions</small></div></div>
+              <div id="audit-list" class="audit-list">No staff actions recorded.</div>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <footer class="app-footer">
+        <span><strong>Rail Madad AI</strong> · RailFlow Unified Prototype</span>
+        <span>Not an official Indian Railways service · Emergency helpline: 139 / 112</span>
+      </footer>
+    </div>
+
+    <!-- Mobile Passenger Bottom Nav (<= 4 destinations) -->
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav hidden" aria-label="Mobile passenger navigation">
+      <button type="button" class="bottom-nav-btn is-active" data-pax-nav="pax-home">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <span>Home</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-pax-nav="pax-report">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        <span>Report</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-pax-nav="pax-complaints">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        <span>Complaints</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-pax-nav="pax-updates">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span>Updates</span>
+      </button>
+    </nav>
   </div>
+
+  <!-- Attachment Preview Dialog -->
   <dialog id="evidence-dialog" class="evidence-dialog" aria-label="Attachment preview">
     <div class="evidence-dialog-head">
       <strong id="evidence-dialog-title">Attachment preview</strong>
@@ -323,9 +909,22 @@
       <p id="evidence-dialog-error" class="evidence-status hidden" role="alert"></p>
     </div>
     <div class="evidence-dialog-foot">
-      <a id="evidence-dialog-download" class="update-btn" download>Download file</a>
+      <a id="evidence-dialog-download" class="btn btn-primary btn-sm" download>Download file</a>
     </div>
   </dialog>
+
+  <!-- Accessible Confirmation Dialog -->
+  <dialog id="confirm-dialog" class="rf-dialog" aria-labelledby="confirm-dialog-title">
+    <h3 id="confirm-dialog-title" style="margin:0 0 8px;font-size:17px">Confirm action</h3>
+    <p id="confirm-dialog-body" class="micro-copy" style="margin:0 0 16px;font-size:13.5px"></p>
+    <div class="evidence-dialog-foot" style="margin-top:0">
+      <button type="button" id="confirm-dialog-cancel" class="btn btn-secondary btn-sm">Cancel</button>
+      <button type="button" id="confirm-dialog-ok" class="btn btn-primary btn-sm">Confirm</button>
+    </div>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
   <script src="/static/offline-queue.js"></script>
   <script src="/static/app.js"></script>
 </body>
