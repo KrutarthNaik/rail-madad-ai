@@ -39,7 +39,17 @@ py -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
-uvicorn app.main:app --reload
+.venv\Scripts\python scripts\manage_admin.py bootstrap
+.venv\Scripts\python scripts\start_local.py --reload
+```
+
+Or run `uvicorn app.main:app --reload` directly from the project directory (`rail-madad-ai`). In local development (`APP_ENV=development`), a missing `SESSION_SECRET` is automatically generated and saved to `.env` on first startup without overwriting existing secrets.
+
+To check authentication readiness or reset an existing administrator/staff password safely:
+
+```powershell
+.venv\Scripts\python scripts\manage_admin.py status
+.venv\Scripts\python scripts\manage_admin.py reset-password --username <admin_username>
 ```
 
 ### macOS / Linux

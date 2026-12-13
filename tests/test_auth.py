@@ -177,3 +177,169 @@ def test_auth_schema_migration_preserves_existing_complaints(monkeypatch):
         row = connection.exec_driver_sql("SELECT complaint_id, passenger_user_id FROM complaints").one()
     assert row == ("RM-LEGACY-001", None)
     engine.dispose()
+
+
+def test_missing_session_secret_blocks_auth_with_concise_503_and_fails_production(client, monkeypatch):
+    http, TestingSession = client
+    db = TestingSession()
+    db.add(StaffUser(username="admin_ok", password_hash=hash_password("admin-password-123"), role="admin", enabled=True))
+    db.commit()
+    db.close()
+
+    monkeypatch.setattr(main.settings, "session_secret", "")
+
+    status_res = http.get("/api/auth/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["auth_configured"] is False
+    assert status_res.json()["staff_auth_configured"] is False
+
+    cfg_res = http.get("/api/config")
+    assert cfg_res.status_code == 200
+    assert cfg_res.json()["staff_auth_configured"] is False
+
+    staff_res = http.post("/api/staff/login", json={"username": "admin_ok", "password": "admin-password-123"})
+    assert staff_res.status_code == 503
+    assert "SESSION_SECRET" not in staff_res.json()["detail"]
+    assert "STAFF_PASSWORD" not in staff_res.json()["detail"]
+
+    reg_res = http.post("/api/passenger/register", json={"email": "blocked@example.in", "password": "secure-passphrase-123"})
+    assert reg_res.status_code == 503
+    assert "SESSION_SECRET" not in reg_res.json()["detail"]
+
+    db = TestingSession()
+    with pytest.raises(RuntimeError, match="SESSION_SECRET"):
+        main.validate_production_settings(db)
+    db.close()
+
+
+def test_local_session_secret_autogen_persists_without_regeneration_and_db_path_anchored(tmp_path, monkeypatch):
+    from app.config import PROJECT_ROOT, Settings, normalize_database_url
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("APP_NAME=TestApp\nSESSION_SECRET=\n", encoding="utf-8")
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("VERCEL", raising=False)
+
+    s1 = Settings(env_path=env_file, auto_generate_secret=True)
+    assert len(s1.session_secret) >= 32
+    persisted_text = env_file.read_text(encoding="utf-8")
+    assert "APP_NAME=TestApp" in persisted_text
+    assert f"SESSION_SECRET={s1.session_secret}" in persisted_text
+
+    # Subsequent server restarts preserve the exact generated secret.
+    s2 = Settings(env_path=env_file, auto_generate_secret=True)
+    assert s2.session_secret == s1.session_secret
+
+    anchored = normalize_database_url("sqlite:///./rail_madad.db")
+    assert anchored == f"sqlite:///{(PROJECT_ROOT / 'rail_madad.db').resolve().as_posix()}"
+
+
+def test_missing_admin_and_idempotent_bootstrap_and_password_reset(client):
+    from scripts.manage_admin import bootstrap_admin_account, reset_staff_password
+
+    http, TestingSession = client
+    res_missing = http.get("/api/auth/status")
+    assert res_missing.status_code == 200
+    assert res_missing.json()["staff_auth_configured"] is False
+    assert res_missing.json()["admin_configured"] is False
+    assert http.post("/api/staff/login", json={"username": "admin1", "password": "admin-password-123"}).status_code == 503
+
+    db = TestingSession()
+    admin1, created1 = bootstrap_admin_account(db, "admin1", "AdminPass!2026")
+    assert created1 is True
+    assert admin1.role == "admin" and admin1.enabled is True
+
+    # Running bootstrap again never overwrites password or creates duplicates.
+    admin1_again, created2 = bootstrap_admin_account(db, "admin2", "DifferentPass!2026")
+    assert created2 is False
+    assert admin1_again.username == "admin1"
+    assert db.query(StaffUser).filter(StaffUser.role == "admin").count() == 1
+
+    # Disable admin1 and verify bootstrap does not silently reactivate disabled accounts.
+    admin1.enabled = False
+    db.commit()
+    disabled_check, created3 = bootstrap_admin_account(db, "admin1", "NewPassAttempt!2026")
+    assert created3 is False
+    assert disabled_check.enabled is False
+    db.close()
+
+    # Reset password with --enable=False preserves disabled state; add an enabled staff so service is active -> 403 disabled.
+    db = TestingSession()
+    db.add(StaffUser(username="active_staff", password_hash=hash_password("staff-password-123"), role="staff", enabled=True))
+    db.commit()
+    reset_staff_password(db, "admin1", "UpdatedAdminPass!2026", enable=False)
+    db.close()
+    assert http.post("/api/staff/login", json={"username": "admin1", "password": "UpdatedAdminPass!2026"}).status_code == 403
+
+    db = TestingSession()
+    reset_staff_password(db, "admin1", "UpdatedAdminPass!2026", enable=True)
+    db.close()
+    login1 = http.post("/api/staff/login", json={"username": "admin1", "password": "UpdatedAdminPass!2026"})
+    assert login1.status_code == 200
+    assert http.get("/api/auth/session").json()["role"] == "admin"
+
+    # Resetting password again invalidates existing session via auth_version increment.
+    db = TestingSession()
+    reset_staff_password(db, "admin1", "SecondAdminPass!2026", enable=True)
+    db.close()
+    expired_res = http.get("/api/auth/session")
+    assert expired_res.status_code == 401
+
+
+def test_disabled_accounts_and_expired_jwt_messages(client):
+    http, TestingSession = client
+    db = TestingSession()
+    db.add(StaffUser(username="enabled_admin", password_hash=hash_password("admin-password-123"), role="admin", enabled=True))
+    db.add(StaffUser(username="disabled_staff", password_hash=hash_password("staff-password-123"), role="staff", enabled=False))
+    db.add(PassengerUser(email="disabled_pax@example.in", password_hash=hash_password("pax-password-123"), enabled=False))
+    db.commit()
+    db.close()
+
+    # Wrong password for disabled user still returns generic 401 (no account status leak).
+    assert http.post("/api/staff/login", json={"username": "disabled_staff", "password": "wrong-password"}).status_code == 401
+    # Valid password for disabled user returns 403 disabled message.
+    dis_staff = http.post("/api/staff/login", json={"username": "disabled_staff", "password": "staff-password-123"})
+    assert dis_staff.status_code == 403
+    assert "disabled" in dis_staff.json()["detail"].lower()
+
+    assert http.post("/api/passenger/login", json={"email": "disabled_pax@example.in", "password": "wrong-password"}).status_code == 401
+    dis_pax = http.post("/api/passenger/login", json={"email": "disabled_pax@example.in", "password": "pax-password-123"})
+    assert dis_pax.status_code == 403
+    assert "disabled" in dis_pax.json()["detail"].lower()
+
+    # Expired JWT returns clear Session expired message.
+    expired_token = jwt.encode(
+        {"sub": "staff:1", "typ": "staff", "role": "admin", "ver": 1, "iat": 1000, "exp": 1001},
+        main.settings.session_secret,
+        algorithm="HS256",
+    )
+    http.cookies.set(SESSION_COOKIE, expired_token)
+    sess = http.get("/api/auth/session")
+    assert sess.status_code == 401
+    assert sess.json()["detail"] == "Session expired. Please sign in again."
+    assert sess.headers.get("x-auth-reason") == "session_expired"
+
+
+def test_database_connectivity_failure_returns_503(client):
+    from sqlalchemy.exc import OperationalError
+
+    http, _ = client
+
+    class BrokenSession:
+        def execute(self, *_args, **_kwargs):
+            raise OperationalError("SELECT 1", {}, Exception("db down"))
+
+        def close(self):
+            pass
+
+    def broken_db():
+        yield BrokenSession()
+
+    main.app.dependency_overrides[get_db] = broken_db
+    res = http.get("/api/auth/status")
+    assert res.status_code == 503
+    assert res.json()["database"] == "unavailable"
+    login_res = http.post("/api/staff/login", json={"username": "admin", "password": "password-12345"})
+    assert login_res.status_code == 503
+    assert "temporarily unavailable" in login_res.json()["detail"].lower()

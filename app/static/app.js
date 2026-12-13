@@ -42,6 +42,8 @@ let maxAttachmentBytes = 25 * 1024 * 1024;
 let submissionInProgress = false;
 let analysisInProgress = false;
 let staffAuthConfigured = false;
+let authStatusLoaded = false;
+let authServiceReachable = true;
 let staffLoginInProgress = false;
 let authMode = 'login';
 let authRole = 'passenger';
@@ -63,8 +65,12 @@ const api = async (url, options = {}) => {
     const detail = Array.isArray(data.detail)
       ? data.detail.map(item => item.msg || 'Invalid value').join('. ')
       : data.detail;
-    const err = new Error(detail || `Request failed (${response.status})`);
+    const message = detail || (response.status >= 500 && response.status !== 503
+      ? 'An unexpected server error occurred. Please try again shortly.'
+      : `Request failed (${response.status})`);
+    const err = new Error(message);
     err.status = response.status;
+    err.reason = response.headers.get('x-auth-reason') || '';
     throw err;
   }
   return data;
@@ -1099,6 +1105,86 @@ function updateWorkspaceVisibility() {
   }
 }
 
+function renderAuthAvailabilityAlert() {
+  if (authMode === 'register') {
+    if (authStatusLoaded && authServiceReachable && !passengerAuthConfigured) {
+      showAuthAlert($('#auth-register-alert'), 'Registration is temporarily unavailable. Please contact your administrator.');
+    } else if (authStatusLoaded && !authServiceReachable && navigator.onLine) {
+      showAuthAlert($('#auth-register-alert'), 'Unable to reach the authentication service. Please check your connection and try again.');
+    } else {
+      showAuthAlert($('#auth-register-alert'), '');
+    }
+    return;
+  }
+  if (!authStatusLoaded) {
+    showAuthAlert($('#auth-login-alert'), '');
+    return;
+  }
+  if (!authServiceReachable) {
+    if (navigator.onLine) {
+      showAuthAlert($('#auth-login-alert'), 'Unable to reach the authentication service. Please check your connection and try again.');
+    }
+    return;
+  }
+  if (authRole === 'staff' && !staffAuthConfigured) {
+    showAuthAlert($('#auth-login-alert'), 'Staff sign-in is temporarily unavailable. Please contact your administrator.');
+  } else if (authRole === 'passenger' && !passengerAuthConfigured) {
+    showAuthAlert($('#auth-login-alert'), 'Sign-in is temporarily unavailable. Please contact your administrator.');
+  } else {
+    showAuthAlert($('#auth-login-alert'), '');
+  }
+}
+
+async function refreshAuthAvailability({ showAlert = false } = {}) {
+  try {
+    let config;
+    try {
+      config = await api('/api/config');
+      departmentNames = config.departments || [];
+      if (Array.isArray(config.categories) && config.categories.length) categoryNames = config.categories;
+      if ($('#new-staff-department')) {
+        $('#new-staff-department').innerHTML = '<option value="">No department</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
+      }
+      if ($('#filter-department')) {
+        $('#filter-department').innerHTML = '<option value="">All departments</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
+      }
+      if (config.max_upload_mb) {
+        if ($('#max-upload')) $('#max-upload').textContent = config.max_upload_mb;
+        maxAttachmentBytes = config.max_upload_mb * 1024 * 1024;
+        window.RailMadadOffline?.setOfflineMeta({ maxUploadMb: config.max_upload_mb });
+      }
+    } catch (cfgErr) {
+      if (cfgErr && cfgErr.status === 503) {
+        throw cfgErr;
+      }
+      config = await api('/api/auth/status');
+    }
+    authStatusLoaded = true;
+    authServiceReachable = true;
+    passengerAuthConfigured = Boolean(config.auth_configured);
+    staffAuthConfigured = Boolean(config.staff_auth_configured);
+    if ($('#passenger-login-submit')) $('#passenger-login-submit').disabled = passengerLoginInProgress || !passengerAuthConfigured;
+    if ($('#passenger-register-submit')) $('#passenger-register-submit').disabled = passengerRegisterInProgress || !passengerAuthConfigured;
+    updateStaffLoginButton();
+    if (showAlert) renderAuthAvailabilityAlert();
+    return true;
+  } catch (err) {
+    authStatusLoaded = true;
+    authServiceReachable = false;
+    passengerAuthConfigured = false;
+    staffAuthConfigured = false;
+    updateStaffLoginButton();
+    if (showAlert) {
+      if (err && err.status === 503 && err.message) {
+        showAuthAlert($('#auth-login-alert'), err.message);
+      } else {
+        renderAuthAvailabilityAlert();
+      }
+    }
+    return false;
+  }
+}
+
 function setAuthRole(role) {
   authRole = role === 'staff' ? 'staff' : 'passenger';
   const isStaff = authRole === 'staff';
@@ -1110,12 +1196,12 @@ function setAuthRole(role) {
   showAuthAlert($('#auth-login-alert'), '');
   clearFormErrors($('#passenger-login'));
   clearFormErrors($('#staff-login'));
-  if (isStaff && !staffAuthConfigured) {
-    showAuthAlert($('#auth-login-alert'), 'Staff sign-in is unavailable. Configure SESSION_SECRET and an enabled staff account, then restart the server.');
-  } else if (!isStaff && !passengerAuthConfigured) {
-    showAuthAlert($('#auth-login-alert'), 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.');
-  }
   updateStaffLoginButton();
+  if (!authStatusLoaded || !authServiceReachable || (isStaff && !staffAuthConfigured) || (!isStaff && !passengerAuthConfigured)) {
+    refreshAuthAvailability({ showAlert: true });
+  } else {
+    renderAuthAvailabilityAlert();
+  }
 }
 
 function setAuthMode(mode) {
@@ -1129,9 +1215,7 @@ function setAuthMode(mode) {
   clearFormErrors($('#staff-login'));
   clearFormErrors($('#passenger-register'));
   if (isRegister) {
-    if (!passengerAuthConfigured) {
-      showAuthAlert($('#auth-register-alert'), 'Registration is unavailable until SESSION_SECRET is configured.');
-    }
+    renderAuthAvailabilityAlert();
     $('#passenger-register-email')?.focus();
   } else {
     setAuthRole(authRole);
@@ -1331,7 +1415,7 @@ function updateStaffLoginButton() {
   const button = $('#staff-login-submit');
   if (!button) return;
   button.classList.toggle('is-loading', staffLoginInProgress);
-  button.disabled = staffLoginInProgress || !staffAuthConfigured;
+  button.disabled = staffLoginInProgress || !authStatusLoaded || !staffAuthConfigured;
 }
 
 $('#staff-login')?.addEventListener('submit', async event => {
@@ -1409,6 +1493,7 @@ $('#clear-queue-btn')?.addEventListener('click', async () => {
 window.addEventListener('online', () => {
   offlineModeActive = false;
   updateOfflineBanner();
+  refreshAuthAvailability({ showAlert: !passengerSignedIn && !staffRole });
   refreshOfflineQueuePanel();
   syncOfflineQueue({ auto: true });
 });
@@ -3427,33 +3512,7 @@ document.querySelectorAll('[data-chat-prompt]').forEach(btn => {
     const maxEl = $('#max-upload');
     if (maxEl) maxEl.textContent = cachedMeta.maxUploadMb;
   }
-  try {
-    const config = await api('/api/config');
-    departmentNames = config.departments || [];
-    if (Array.isArray(config.categories) && config.categories.length) categoryNames = config.categories;
-    $('#new-staff-department').innerHTML = '<option value="">No department</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
-    $('#filter-department').innerHTML = '<option value="">All departments</option>' + departmentNames.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
-    $('#max-upload').textContent = config.max_upload_mb;
-    maxAttachmentBytes = config.max_upload_mb * 1024 * 1024;
-    window.RailMadadOffline?.setOfflineMeta({ maxUploadMb: config.max_upload_mb });
-    passengerAuthConfigured = Boolean(config.auth_configured);
-    if (!passengerAuthConfigured) {
-      $('#passenger-login-submit').disabled = true;
-      $('#passenger-register-submit').disabled = true;
-      showAuthAlert($('#auth-login-alert'), 'Authentication is not configured. Set a SESSION_SECRET of at least 32 characters in .env, then restart the server.');
-    }
-    staffAuthConfigured = Boolean(config.staff_auth_configured);
-    updateStaffLoginButton();
-    if (!staffAuthConfigured && authRole === 'staff') {
-      showAuthAlert($('#auth-login-alert'), 'Staff sign-in is unavailable. Configure SESSION_SECRET and ensure an enabled staff account exists, then restart the server.');
-    }
-  } catch (e) {
-    console.error(e);
-    if (navigator.onLine) {
-      showAuthAlert($('#auth-login-alert'), `Could not check server configuration: ${e.message}`);
-    }
-    updateStaffLoginButton();
-  }
+  await refreshAuthAvailability({ showAlert: true });
 
   renderWizardCategoryGrid();
 
@@ -3497,6 +3556,9 @@ document.querySelectorAll('[data-chat-prompt]').forEach(btn => {
       offlineModeActive = false;
       setPassengerView(false);
       updateWorkspaceVisibility();
+      if (e && e.status === 401 && e.reason === 'session_expired') {
+        showAuthAlert($('#auth-login-alert'), 'Your session has expired. Please sign in again.');
+      }
     }
     await refreshOfflineQueuePanel();
   }

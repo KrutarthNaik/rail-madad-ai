@@ -3,6 +3,7 @@ import csv
 from datetime import date, datetime, timedelta, timezone
 import hmac
 import io
+import logging
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -13,7 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy import case, or_, text
 
@@ -21,7 +22,7 @@ from app.config import get_settings
 from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_offline_idempotency_schema, migrate_sla_schema, migrate_verified_resolution_schema
 from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, MaintenanceRecommendationAction, PassengerUser, SLAPolicy, StaffUser
 from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, MaintenanceActionIn, MaintenanceActionOut, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
-from app.security import SESSION_COOKIE, SESSION_SECONDS, bootstrap_admin, create_session, current_identity, enforce_rate_limit, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
+from app.security import SESSION_COOKIE, SESSION_SECONDS, authenticate_passenger_user, authenticate_staff_user, bootstrap_admin, create_session, current_identity, enforce_rate_limit, get_auth_readiness, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
 from app.services.chatbot import reply_to_passenger
@@ -61,6 +62,7 @@ from app.services.uploads import (
 from app.services.journey import get_journey_provider, is_valid_pnr, mask_pnr
 
 settings = get_settings()
+auth_logger = logging.getLogger("rail_madad.auth")
 
 STATUS_TRANSITIONS = {
     "Submitted": {"Under Review", "Assigned", "Escalated"},
@@ -109,6 +111,12 @@ async def lifespan(app: FastAPI):
         db.commit()
         if settings.app_env == "production":
             validate_production_settings(db)
+        else:
+            readiness = get_auth_readiness(db)
+            if not readiness["admin_configured"]:
+                auth_logger.warning(
+                    "No enabled administrator account is configured yet. Run scripts/manage_admin.py bootstrap for local setup."
+                )
     finally:
         db.close()
     yield
@@ -182,12 +190,47 @@ def health(db: Session = Depends(get_db)):
     return {"status": "ok", "database": "ok", "app": settings.app_name, "mode": settings.app_env, "max_upload_mb": settings.max_upload_mb}
 
 
+@app.get("/api/auth/status")
+def auth_status(response: Response, db: Session = Depends(get_db)):
+    readiness = get_auth_readiness(db)
+    if not readiness["database_ok"]:
+        response.status_code = 503
+        return {
+            "status": "unavailable",
+            "database": "unavailable",
+            "auth_configured": False,
+            "staff_auth_configured": False,
+            "admin_configured": False,
+            "detail": "Authentication service is temporarily unavailable.",
+        }
+    return {
+        "status": "ok" if readiness["staff_auth_configured"] else "degraded",
+        "database": "ok",
+        "auth_configured": readiness["auth_configured"],
+        "staff_auth_configured": readiness["staff_auth_configured"],
+        "admin_configured": readiness["admin_configured"],
+    }
+
+
 @app.post("/api/staff/login")
 def staff_login(request: Request, payload: StaffLogin, response: Response, db: Session = Depends(get_db)):
     enforce_rate_limit(request, "staff_login", 20)
-    if not staff_auth_configured() or db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count() == 0:
-        raise HTTPException(503, "Staff sign-in is not configured. Set STAFF_USERNAME, STAFF_PASSWORD, and SESSION_SECRET in .env.")
-    user = verify_login(db, payload.username, payload.password)
+    try:
+        readiness = get_auth_readiness(db)
+    except SQLAlchemyError as exc:
+        auth_logger.error("Staff login aborted due to database error: %s", exc.__class__.__name__)
+        raise HTTPException(503, "Authentication service is temporarily unavailable. Please try again shortly.")
+    if not readiness["database_ok"]:
+        raise HTTPException(503, "Authentication service is temporarily unavailable. Please try again shortly.")
+    if not readiness["staff_auth_configured"]:
+        raise HTTPException(503, "Staff sign-in is temporarily unavailable. Please contact your administrator.")
+    try:
+        user, auth_state = authenticate_staff_user(db, payload.username, payload.password)
+    except SQLAlchemyError as exc:
+        auth_logger.error("Staff credential check failed due to database error: %s", exc.__class__.__name__)
+        raise HTTPException(503, "Authentication service is temporarily unavailable. Please try again shortly.")
+    if auth_state == "account_disabled":
+        raise HTTPException(403, "This account is disabled. Please contact your administrator.")
     if user is None:
         raise HTTPException(401, "Invalid username or password")
     response.set_cookie(SESSION_COOKIE, create_session(user), httponly=True, secure=settings.session_cookie_secure, samesite="strict", max_age=SESSION_SECONDS, path="/")
@@ -197,15 +240,27 @@ def staff_login(request: Request, payload: StaffLogin, response: Response, db: S
 @app.post("/api/passenger/register", status_code=201)
 def passenger_register(request: Request, payload: PassengerRegister, response: Response, db: Session = Depends(get_db)):
     enforce_rate_limit(request, "passenger_register", 10)
-    if not staff_auth_configured():
-        raise HTTPException(503, "Authentication is not configured. Set a SESSION_SECRET of at least 32 characters.")
+    try:
+        readiness = get_auth_readiness(db)
+    except SQLAlchemyError as exc:
+        auth_logger.error("Passenger registration failed readiness check: %s", exc.__class__.__name__)
+        raise HTTPException(503, "Registration service is temporarily unavailable. Please try again shortly.")
+    if not readiness["database_ok"] or not readiness["auth_configured"]:
+        raise HTTPException(503, "Registration is temporarily unavailable. Please contact your administrator.")
     email = payload.email.strip().lower()
-    if db.query(PassengerUser).filter(PassengerUser.email == email).first():
-        raise HTTPException(409, "An account with that email already exists")
-    user = PassengerUser(email=email, password_hash=hash_password(payload.password))
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+    try:
+        if db.query(PassengerUser).filter(PassengerUser.email == email).first():
+            raise HTTPException(409, "An account with that email already exists")
+        user = PassengerUser(email=email, password_hash=hash_password(payload.password))
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    except HTTPException:
+        raise
+    except SQLAlchemyError as exc:
+        db.rollback()
+        auth_logger.error("Passenger registration database error: %s", exc.__class__.__name__)
+        raise HTTPException(503, "Registration service is temporarily unavailable. Please try again shortly.")
     response.set_cookie(SESSION_COOKIE, create_session(user, "passenger"), httponly=True, secure=settings.session_cookie_secure, samesite="strict", max_age=SESSION_SECONDS, path="/")
     return {"email": user.email, "role": "passenger"}
 
@@ -213,7 +268,20 @@ def passenger_register(request: Request, payload: PassengerRegister, response: R
 @app.post("/api/passenger/login")
 def passenger_login(request: Request, payload: PassengerLogin, response: Response, db: Session = Depends(get_db)):
     enforce_rate_limit(request, "passenger_login", 20)
-    user = verify_passenger_login(db, payload.email.strip().lower(), payload.password)
+    try:
+        readiness = get_auth_readiness(db)
+    except SQLAlchemyError as exc:
+        auth_logger.error("Passenger login failed readiness check: %s", exc.__class__.__name__)
+        raise HTTPException(503, "Authentication service is temporarily unavailable. Please try again shortly.")
+    if not readiness["database_ok"] or not readiness["auth_configured"]:
+        raise HTTPException(503, "Sign-in is temporarily unavailable. Please contact your administrator.")
+    try:
+        user, auth_state = authenticate_passenger_user(db, payload.email.strip().lower(), payload.password)
+    except SQLAlchemyError as exc:
+        auth_logger.error("Passenger credential check database error: %s", exc.__class__.__name__)
+        raise HTTPException(503, "Authentication service is temporarily unavailable. Please try again shortly.")
+    if auth_state == "account_disabled":
+        raise HTTPException(403, "This account is disabled. Please contact support.")
     if user is None:
         raise HTTPException(401, "Invalid email or password")
     response.set_cookie(SESSION_COOKIE, create_session(user, "passenger"), httponly=True, secure=settings.session_cookie_secure, samesite="strict", max_age=SESSION_SECONDS, path="/")
@@ -231,7 +299,7 @@ def auth_session(request: Request, db: Session = Depends(get_db)):
 @app.post("/api/auth/logout")
 @app.post("/api/staff/logout")
 def auth_logout(response: Response):
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(SESSION_COOKIE, path="/", samesite="strict", secure=settings.session_cookie_secure, httponly=True)
     return {"ok": True}
 
 
@@ -1900,10 +1968,14 @@ def run_sla_check_cron(request: Request, db: Session = Depends(get_db)):
 
 @app.get("/api/config")
 def public_config(db: Session = Depends(get_db)):
+    readiness = get_auth_readiness(db)
+    if not readiness["database_ok"]:
+        raise HTTPException(503, "Service configuration is temporarily unavailable due to a database connection error.")
     return {
         "max_upload_mb": settings.max_upload_mb,
-        "auth_configured": staff_auth_configured(),
-        "staff_auth_configured": bool(staff_auth_configured() and db.query(StaffUser).filter(StaffUser.enabled.is_(True)).count()),
+        "auth_configured": readiness["auth_configured"],
+        "staff_auth_configured": readiness["staff_auth_configured"],
+        "admin_configured": readiness["admin_configured"],
         "supported_formats": list(ALLOWED_EXTENSIONS.keys()),
         "categories": sorted(ALLOWED_CATEGORIES, key=lambda c: (c == "Other", c)),
         "departments": list(ROUTING_CONTACTS),
