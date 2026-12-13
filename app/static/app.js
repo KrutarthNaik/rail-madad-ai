@@ -293,7 +293,7 @@ function renderEvidenceCards(complaintId, attachments = []) {
     const roleBadge = att.attachment_kind === 'resolution'
       ? `<span class="evidence-badge resolution">RESOLUTION${att.resolution_cycle ? ` #${Number(att.resolution_cycle)}` : ''}</span>`
       : '';
-    let mediaHtml = '<p class="micro-copy" style="color:#E2E8F0;padding:8px">Preview unavailable for this format; use Download.</p>';
+    let mediaHtml = '<p class="micro-copy" style="padding:8px">Preview unavailable for this format; use Download.</p>';
     if (kind === 'image') {
       mediaHtml = `<img class="evidence-thumb" src="${escapeHtml(url)}" alt="Evidence: ${escapeHtml(att.filename)}" loading="lazy" data-evidence-media />`;
     } else if (kind === 'audio') {
@@ -483,6 +483,7 @@ function navigateTo(viewId, { focusHeading = false } = {}) {
   $('#portal-admin')?.classList.toggle('hidden', !isAdminPortal);
   document.body.classList.toggle('is-passenger-role', isPaxPortal && passengerSignedIn);
   $('#mobile-bottom-nav')?.classList.toggle('hidden', !(isPaxPortal && passengerSignedIn));
+  $('#topbar-report-btn')?.classList.toggle('hidden', !(isPaxPortal && target.id !== 'pax-report'));
 
   document.querySelectorAll('.portal-view').forEach(sec => {
     sec.classList.toggle('hidden', sec.id !== `view-${target.id}`);
@@ -616,6 +617,24 @@ document.querySelectorAll('[data-pax-nav]').forEach(btn => {
   btn.addEventListener('click', () => navigateTo(btn.dataset.paxNav));
 });
 $('#home-report-cta')?.addEventListener('click', () => navigateTo('pax-report'));
+$('#home-track-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const id = ($('#home-track-id')?.value || '').trim();
+  if (!id) return;
+  navigateTo('pax-complaints');
+  if ($('#track-id')) $('#track-id').value = id;
+  const resultEl = $('#track-result');
+  if (resultEl) {
+    resultEl.classList.remove('hidden');
+    resultEl.textContent = 'Looking up complaint…';
+  }
+  try {
+    await renderTrackedComplaint(id);
+    $('#track-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (error) {
+    if (resultEl) resultEl.textContent = error.message;
+  }
+});
 $('#sidebar-brand-link')?.addEventListener('click', (e) => {
   e.preventDefault();
   const items = NAV_CONFIG[currentNavRoleKey()] || [];
@@ -709,6 +728,11 @@ function applyComplaintFormFields(fields = {}) {
   }
   if ($('#wizard-quick-summary')) {
     $('#wizard-quick-summary').value = (fields.description || '').slice(0, 180);
+  }
+  const optWrap = $('#journey-optional-details');
+  if (optWrap) {
+    const hasOpt = ['passenger_name', 'passenger_contact', 'train_name', 'journey_from', 'journey_to'].some(k => Boolean((fields[k] || '').trim()));
+    if (hasOpt) optWrap.open = true;
   }
   updateEmergencyBanners();
 }
@@ -1113,7 +1137,7 @@ function renderAuthAvailabilityAlert() {
     if (authStatusLoaded && authServiceReachable && !passengerAuthConfigured) {
       showAuthAlert($('#auth-register-alert'), 'Registration is temporarily unavailable. Please contact your administrator.');
     } else if (authStatusLoaded && !authServiceReachable && navigator.onLine) {
-      showAuthAlert($('#auth-register-alert'), 'Unable to reach the authentication service. Please check your connection and try again.');
+      showAuthAlert($('#auth-register-alert'), 'Backend server is unreachable. Verify the Rail Madad AI service is running and try again.', 'warning');
     } else {
       showAuthAlert($('#auth-register-alert'), '');
     }
@@ -1125,7 +1149,7 @@ function renderAuthAvailabilityAlert() {
   }
   if (!authServiceReachable) {
     if (navigator.onLine) {
-      showAuthAlert($('#auth-login-alert'), 'Unable to reach the authentication service. Please check your connection and try again.');
+      showAuthAlert($('#auth-login-alert'), 'Backend server is unreachable. Verify the Rail Madad AI service is running and try again.', 'warning');
     }
     return;
   }
@@ -1538,7 +1562,7 @@ function renderWizardCategoryGrid() {
     const selected = selectedIssueCategory === cat;
     const iconName = CATEGORY_ICONS[cat] || 'dot';
     return `<button type="button" class="category-card ${selected ? 'is-selected' : ''} ${isEmergency ? 'is-emergency' : ''}" data-select-category="${escapeHtml(cat)}" role="radio" aria-checked="${selected ? 'true' : 'false'}">
-      ${iconSvg(iconName, 18)}
+      <span class="category-tile-icon" aria-hidden="true">${iconSvg(iconName, 17)}</span>
       <span>${escapeHtml(cat)}</span>
     </button>`;
   }).join('');
@@ -1648,11 +1672,14 @@ function renderResult(item) {
       <div><small>AI severity</small><strong>${renderSeverityBadge(item.severity)}</strong></div>
       <div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div>
     </div>
-    <p class="micro-copy" style="color:var(--rf-text)">${escapeHtml(item.ai_summary || '')}</p>
+    <p class="micro-copy" style="color:var(--au-text)">${escapeHtml(item.ai_summary || '')}</p>
     ${renderResolutionEstimateBlock(item, { forPassenger: true })}
     ${item.sla_deadline ? `<p class="micro-copy">Prototype SLA target: ${renderSlaBadge(item)} (due ${escapeHtml(new Date(item.sla_deadline).toLocaleString())}; not an official guarantee)</p>` : ''}
-    <p class="micro-copy">Mode: ${escapeHtml(modeLabel)} · Evidence: ${escapeHtml((item.ai_evidence_sources || []).join(', ') || 'none')} · Rule signal: ${Number(item.ai_confidence || 0).toFixed(2)} · Method: ${escapeHtml(item.ai_method)}. Scores are triage signals, not measured model accuracy.</p>
     ${reviewWarning}
+    <details class="au-disclosure">
+      <summary>Technical AI &amp; evidence details</summary>
+      <p class="micro-copy" style="margin:0">Mode: ${escapeHtml(modeLabel)} · Evidence: ${escapeHtml((item.ai_evidence_sources || []).join(', ') || 'none')} · Rule signal: ${Number(item.ai_confidence || 0).toFixed(2)} · Method: ${escapeHtml(item.ai_method)}. Scores are triage signals, not measured model accuracy.</p>
+    </details>
     ${item.attachments && item.attachments.length ? renderEvidenceViewer(item.complaint_id, item.attachments) : ''}`;
   bindEvidenceViewer(el);
   $('#result-track-now')?.addEventListener('click', async () => {
@@ -1682,18 +1709,21 @@ function renderAIReview(item) {
     ? `<p class="review-warning">${confInfo.uncertain_critical ? 'Uncertain critical signal — immediate human review required.' : 'Manual review recommended. Check the category, severity, and extracted evidence before submission.'}</p>`
     : '<p class="micro-copy">Review the suggested details before submitting; railway staff verify all AI triage recommendations.</p>';
   card.innerHTML = `
-    <div class="ai-review-heading"><b>AI Insight Panel — preliminary triage preview</b>${renderSeverityBadge(item.severity)}</div>
+    <div class="ai-review-heading"><b>AI Insight Panel — preliminary triage preview</b><div class="form-actions"><span class="hitl-badge ai-assist">${escapeHtml(modeLabel)}</span>${renderSeverityBadge(item.severity)}</div></div>
     ${criticalAlert}
     <div class="result-grid">
       <div><small>Suggested category</small><strong>${escapeHtml(item.category)} · ${escapeHtml(item.subcategory)}</strong></div>
       <div><small>Suggested department</small><strong>${escapeHtml(item.department)}</strong></div>
       <div><small>Evidence sources used</small><strong>${escapeHtml((item.evidence_sources || []).join(', ') || 'No readable evidence')}</strong></div>
-      <div><small>Mode / triage signal</small><strong>${escapeHtml(modeLabel)} · ${Number(item.confidence).toFixed(2)} (not model accuracy)</strong></div>
+      <div><small>Review status</small><strong>${item.manual_review_required ? 'Human review flagged' : 'Standard staff check'}</strong></div>
     </div>
-    <p class="micro-copy" style="color:var(--rf-text)">${escapeHtml(item.summary)}</p>
-    ${evidenceText}
-    <p class="micro-copy">${escapeHtml(confInfo.explanation || '')} ${escapeHtml((item.processing_notes || []).join(' · '))}</p>
-    ${reviewNote}`;
+    <p class="micro-copy" style="color:var(--au-text)">${escapeHtml(item.summary)}</p>
+    ${reviewNote}
+    <details class="au-disclosure">
+      <summary>Technical AI &amp; evidence details</summary>
+      ${evidenceText}
+      <p class="micro-copy">Triage signal: ${Number(item.confidence).toFixed(2)} (heuristic, not measured model accuracy) · ${escapeHtml(confInfo.explanation || '')} ${escapeHtml((item.processing_notes || []).join(' · '))}</p>
+    </details>`;
 }
 
 function clearAIReview() {
@@ -1965,10 +1995,15 @@ $('#pnr-lookup')?.addEventListener('click', async () => {
     message.textContent = simPrefix + result.message + masked;
     message.classList.toggle('mock-journey-warning', Boolean(result.is_mock));
     if (result.available) {
+      let optOpened = false;
       for (const field of ['train_number', 'train_name', 'journey_date', 'coach_number', 'seat_number', 'journey_from', 'journey_to']) {
         const control = $('#complaint-form').elements[field];
-        if (control && result[field] && !control.value.trim()) control.value = result[field];
+        if (control && result[field] && !control.value.trim()) {
+          control.value = result[field];
+          if (['train_name', 'journey_from', 'journey_to'].includes(field)) optOpened = true;
+        }
       }
+      if (optOpened && $('#journey-optional-details')) $('#journey-optional-details').open = true;
       scheduleActiveDraftSave();
     }
   } catch (error) {
@@ -2264,18 +2299,22 @@ function renderCorrectionPanel(item) {
   const criticalConfirm = (wasCritical && staffRole === 'admin')
     ? '<label class="hitl-downgrade-confirm"><input type="checkbox" name="confirm_critical_downgrade" /> Confirm safety verification to downgrade a Critical complaint</label>'
     : (wasCritical ? '<p class="micro-copy">Critical complaints can only be downgraded by an administrator after safety verification.</p>' : '');
-  return `${comparison}<form class="hitl-form" data-correction-form="${escapeHtml(item.complaint_id)}">
-    <strong>Human-in-the-loop AI correction</strong>
-    <div class="hitl-form-grid">
-      <label>Category<select name="category" required>${catOptions}</select></label>
-      <label>Subcategory<input name="subcategory" value="${escapeHtml(item.subcategory)}" required minlength="2" maxlength="100" /></label>
-      <label>Severity<select name="severity" required>${sevOptions}</select></label>
-      <label>Department<select name="department" required>${deptOptions}</select></label>
-    </div>
-    <label>Correction reason (required, min 5 characters)<input name="reason" placeholder="Short reason for correction or verification" required minlength="5" maxlength="500" /></label>
-    ${criticalConfirm}
-    <div class="form-actions"><button type="submit" class="btn btn-secondary btn-sm">Save AI correction</button><span class="micro-copy hitl-feedback" role="status"></span></div>
-  </form>`;
+  const needsReviewOpen = !item.human_reviewed && item.manual_review_required;
+  return `${comparison}<details class="au-disclosure" ${needsReviewOpen ? 'open' : ''}>
+    <summary>Review or correct AI classification (HITL)</summary>
+    <form class="hitl-form" style="margin-top:0" data-correction-form="${escapeHtml(item.complaint_id)}">
+      <strong>Human-in-the-loop AI correction</strong>
+      <div class="hitl-form-grid">
+        <label>Category<select name="category" required>${catOptions}</select></label>
+        <label>Subcategory<input name="subcategory" value="${escapeHtml(item.subcategory)}" required minlength="2" maxlength="100" /></label>
+        <label>Severity<select name="severity" required>${sevOptions}</select></label>
+        <label>Department<select name="department" required>${deptOptions}</select></label>
+      </div>
+      <label>Correction reason (required, min 5 characters)<input name="reason" placeholder="Short reason for correction or verification" required minlength="5" maxlength="500" /></label>
+      ${criticalConfirm}
+      <div class="form-actions"><button type="submit" class="btn btn-secondary btn-sm">Save AI correction</button><span class="micro-copy hitl-feedback" role="status"></span></div>
+    </form>
+  </details>`;
 }
 
 function renderStaffResolutionPanel(item) {
@@ -2645,10 +2684,12 @@ async function refreshStaffWorkspace() {
 
     listEl.innerHTML = items.map(item => {
       const sel = item.complaint_id === selectedStaffComplaintId ? 'is-selected' : '';
+      const critCls = item.severity === 'Critical' ? 'is-critical-row' : '';
+      const overCls = item.sla_status === 'overdue' ? 'is-overdue-row' : '';
       const trainCoach = [item.train_number || '—', item.coach_number || '—'].join(' / ');
       const sla = renderSlaBadge(item);
       const summary = (item.description || item.ai_summary || item.subcategory || '').slice(0, 72);
-      return `<button type="button" class="queue-item ${sel}" data-staff-select="${escapeHtml(item.complaint_id)}">
+      return `<button type="button" class="queue-item ${critCls} ${overCls} ${sel}" data-staff-select="${escapeHtml(item.complaint_id)}">
         <div class="queue-item-top">
           <span class="queue-item-id">${escapeHtml(item.complaint_id)}</span>
           <div class="form-actions">${renderSeverityBadge(item.severity)}${renderStatusBadge(item.status)}</div>
@@ -2765,8 +2806,8 @@ function renderTrendChart(container, dailyTrend = []) {
     const barH = Math.max(val > 0 ? 8 : 3, Math.round((val / maxCount) * 105));
     const x = Math.round(i * barSlot + (barSlot - barW) / 2);
     const y = 122 - barH;
-    const fill = val > 0 ? '#2563EB' : '#CBD5E1';
-    return `<g><title>${escapeHtml(d.label)}: ${val} complaints</title><rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="4" fill="${fill}"/><text x="${x + barW / 2}" y="140" font-size="9" text-anchor="middle" fill="#64748B">${i % 2 === 0 || i === dailyTrend.length - 1 ? escapeHtml(d.label) : ''}</text></g>`;
+    const fill = val > 0 ? '#4F46E5' : '#E2E8F0';
+    return `<g><title>${escapeHtml(d.label)}: ${val} complaints</title><rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="4" fill="${fill}"/><text x="${x + barW / 2}" y="140" font-size="9" text-anchor="middle" fill="#475569">${i % 2 === 0 || i === dailyTrend.length - 1 ? escapeHtml(d.label) : ''}</text></g>`;
   }).join('');
   const total14 = dailyTrend.reduce((s, d) => s + Number(d.count || 0), 0);
   container.innerHTML = `
