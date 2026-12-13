@@ -21,7 +21,7 @@ CATEGORY_RULES = {
         "department": "Coach Maintenance",
     },
     "Electrical": {
-        "keywords": ["electric", "electrical", "light not working", "fan not working", "fan is not working", "no power", "short circuit", "spark", "wire", "wiring", "socket", "charging point", "ac not working", "air conditioner", "smoke"],
+        "keywords": ["electric", "electrical", "light not working", "fan not working", "fan is not working", "no power", "short circuit", "spark", "wire", "wiring", "socket", "charging point", "charging socket", "ac not working", "ac is not working", "ac not cooling", "ac is not cooling", "air conditioner", "smoke"],
         "subcategories": {"fan": "Fan issue", "light": "Lighting issue", "ac": "Air conditioning", "smoke": "Possible electrical hazard", "wire": "Wiring issue"},
         "department": "Electrical",
     },

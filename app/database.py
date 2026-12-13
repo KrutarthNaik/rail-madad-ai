@@ -228,3 +228,10 @@ def migrate_offline_idempotency_schema() -> None:
         indexes = {index["name"] for index in inspect(connection).get_indexes("complaints")}
         if "ux_complaints_idempotency_key" not in indexes and "ix_complaints_idempotency_key" not in indexes:
             connection.execute(text("CREATE UNIQUE INDEX ux_complaints_idempotency_key ON complaints (idempotency_key)"))
+
+
+def migrate_chatbot_schema() -> None:
+    """Create persistent passenger chatbot conversation table without modifying existing records."""
+    from app.models import ChatbotConversation
+
+    ChatbotConversation.__table__.create(bind=engine, checkfirst=True)

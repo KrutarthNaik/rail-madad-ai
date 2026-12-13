@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rail-madad-shell-v13';
+const CACHE_NAME = 'rail-madad-shell-v14';
 const APP_SHELL = ['/', '/static/styles.css', '/static/auth.css', '/static/offline-queue.js', '/static/app.js'];
 const APP_SHELL_SET = new Set(APP_SHELL);
 const SYNC_TAG = 'rail-madad-sync-complaints';

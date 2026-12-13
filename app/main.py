@@ -19,14 +19,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy import case, or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_offline_idempotency_schema, migrate_sla_schema, migrate_verified_resolution_schema
-from app.models import AuditLog, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, MaintenanceRecommendationAction, PassengerUser, SLAPolicy, StaffUser
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_chatbot_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_offline_idempotency_schema, migrate_sla_schema, migrate_verified_resolution_schema
+from app.models import AuditLog, ChatbotConversation, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, MaintenanceRecommendationAction, PassengerUser, SLAPolicy, StaffUser
 from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, MaintenanceActionIn, MaintenanceActionOut, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, authenticate_passenger_user, authenticate_staff_user, bootstrap_admin, create_session, current_identity, enforce_rate_limit, get_auth_readiness, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
-from app.services.chatbot import reply_to_passenger
-from app.services.classifier import CATEGORY_RULES
+from app.services.chatbot import process_chat_turn, reply_to_passenger
+from app.services.classifier import CATEGORY_RULES, Classification
 from app.services.duplicates import (
     build_incident_group_summary,
     confirm_duplicate_suggestion,
@@ -95,6 +95,7 @@ async def lifespan(app: FastAPI):
     migrate_verified_resolution_schema()
     migrate_maintenance_schema()
     migrate_offline_idempotency_schema()
+    migrate_chatbot_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
@@ -464,6 +465,156 @@ async def preview_complaint_analysis(
             temporary.unlink(missing_ok=True)
 
 
+def _register_complaint_in_db(
+    db: Session,
+    passenger: PassengerUser,
+    *,
+    clean_description: str,
+    result: dict[str, Any],
+    classification_override: Classification | None = None,
+    passenger_name: str | None = None,
+    passenger_contact: str | None = None,
+    train_number: str | None = None,
+    train_name: str | None = None,
+    coach_number: str | None = None,
+    seat_number: str | None = None,
+    parsed_journey_date: date | None = None,
+    journey_from: str | None = None,
+    journey_to: str | None = None,
+    clean_key: str | None = None,
+    complaint_id: str | None = None,
+    validated_uploads: list[dict[str, Any]] | None = None,
+    stored_paths: list[str] | None = None,
+    saved_paths: list[Path] | None = None,
+) -> tuple[Complaint, bool, datetime]:
+    """Persist a validated complaint using shared routing, SLA, assignment, and idempotency logic."""
+    if clean_key:
+        existing = db.query(Complaint).filter(Complaint.idempotency_key == clean_key).first()
+        if existing is not None:
+            if existing.passenger_user_id != passenger.id:
+                raise HTTPException(409, "This idempotency key belongs to a different passenger account.")
+            return existing, True, existing.created_at
+
+    uploads_list = validated_uploads or []
+    paths_list = stored_paths or []
+    local_saved = saved_paths or []
+    final_complaint_id = complaint_id or ("RM-" + datetime.now(timezone.utc).strftime("%Y%m%d") + "-" + uuid4().hex[:16].upper())
+    media_type = uploads_list[0]["media_type"] if uploads_list else "text"
+    original_filename = uploads_list[0]["filename"] if uploads_list else None
+    primary_media_path = paths_list[0] if paths_list else None
+    classification = classification_override or result["classification"]
+    routing = route_complaint(classification.category, classification.department)
+    assignee = choose_staff(db, routing["department"])
+    summary = result["summary"]
+    if train_number:
+        summary += f" Train: {train_number}."
+    if coach_number:
+        summary += f" Coach: {coach_number}."
+    if result.get("processing_notes"):
+        summary += " Processing: " + ", ".join(result["processing_notes"]) + "."
+
+    now = datetime.now(timezone.utc)
+    sla_policy = get_sla_policy(db)
+    sla_deadline = calculate_sla_deadline(now, classification.severity, sla_policy)
+
+    complaint = Complaint(
+        complaint_id=final_complaint_id,
+        idempotency_key=clean_key,
+        passenger_user_id=passenger.id,
+        passenger_name=passenger_name or passenger.email,
+        passenger_contact=passenger_contact,
+        train_number=train_number,
+        train_name=train_name,
+        coach_number=coach_number,
+        seat_number=seat_number,
+        journey_date=parsed_journey_date,
+        journey_from=journey_from,
+        journey_to=journey_to,
+        description=clean_description or None,
+        media_type=media_type,
+        media_filename=original_filename,
+        media_path=primary_media_path,
+        transcript=result.get("transcript", ""),
+        ocr_text=result.get("ocr_text", ""),
+        extracted_metadata=json.dumps({
+            **result.get("metadata", {}),
+            "evidence_statuses": result.get("evidence_statuses", []),
+            "vision_labels": result.get("vision_labels", []),
+            "model_scores": result.get("confidence_info", {}).get("model_scores", {}),
+        }, ensure_ascii=False, default=str),
+        category=classification.category,
+        subcategory=classification.subcategory,
+        severity=classification.severity,
+        priority_score=classification.priority_score,
+        department=routing["department"],
+        ai_predicted_category=classification.category,
+        ai_predicted_subcategory=classification.subcategory,
+        ai_predicted_severity=classification.severity,
+        ai_predicted_department=routing["department"],
+        ai_confidence=classification.confidence,
+        ai_evidence_sources=json.dumps(result.get("evidence_sources", ["text"])),
+        ai_confidence_info=json.dumps(result.get("confidence_info", {}), ensure_ascii=False),
+        manual_review_required=bool(result.get("manual_review_required", False)),
+        ai_method=result.get("ai_method", "keyword_baseline"),
+        ai_summary=summary,
+        status="Assigned" if assignee else "Submitted",
+        human_reviewed=False,
+        sla_deadline=sla_deadline,
+        created_at=now,
+        updated_at=now,
+    )
+    complaint.assigned_to = assignee.username if assignee else None
+    for item, storage_path in zip(uploads_list, paths_list):
+        complaint.attachments.append(ComplaintAttachment(
+            filename=item["filename"],
+            media_type=item["media_type"],
+            content_type=item["content_type"],
+            size_bytes=len(item["content"]),
+            storage_path=storage_path,
+        ))
+    db.add(complaint)
+    try:
+        db.flush()
+        db.add(ComplaintAssignmentHistory(
+            complaint_pk=complaint.id,
+            from_username=None,
+            to_username=complaint.assigned_to,
+            department=complaint.department,
+            actor_username="system",
+            action="auto_assigned" if assignee else "queued_unassigned",
+        ))
+        db.add(ComplaintStatusHistory(
+            complaint_pk=complaint.id, from_status=None, to_status=complaint.status,
+            actor_username="system", note="Complaint submitted.",
+        ))
+        if assignee:
+            message = f"Complaint {complaint.complaint_id} was assigned to {assignee.username}."
+            add_notification(db, complaint, "assigned", "Complaint assigned", message, passenger=True, staff_username=assignee.username)
+        detect_and_store_duplicate_suggestions(db, complaint, now=now)
+        db.commit()
+        invalidate_estimation_cache()
+    except IntegrityError as exc:
+        db.rollback()
+        if not settings.vercel_deployment:
+            for path in local_saved:
+                path.unlink(missing_ok=True)
+        if clean_key:
+            existing = db.query(Complaint).filter(Complaint.idempotency_key == clean_key).first()
+            if existing is not None:
+                if existing.passenger_user_id != passenger.id:
+                    raise HTTPException(409, "This idempotency key belongs to a different passenger account.") from exc
+                return existing, True, existing.created_at
+        raise HTTPException(500, "The complaint could not be saved. Please retry your submission.") from exc
+    except Exception as exc:
+        db.rollback()
+        if not settings.vercel_deployment:
+            for path in local_saved:
+                path.unlink(missing_ok=True)
+        raise HTTPException(500, "The complaint could not be saved. Please retry your submission.") from exc
+    db.refresh(complaint)
+    return complaint, False, now
+
+
 @app.post("/api/complaints", response_model=ComplaintOut)
 async def create_complaint(
     request: Request,
@@ -594,121 +745,29 @@ async def create_complaint(
         except Exception as exc:
             raise HTTPException(502, f"Private media storage failed ({type(exc).__name__}). Complaint was not saved.") from exc
 
-    media_type = validated_uploads[0]["media_type"] if validated_uploads else "text"
-    original_filename = validated_uploads[0]["filename"] if validated_uploads else None
-    primary_media_path = stored_paths[0] if stored_paths else None
-    classification = result["classification"]
-    routing = route_complaint(classification.category, classification.department)
-    assignee = choose_staff(db, routing["department"])
-    summary = result["summary"]
-    if train_number:
-        summary += f" Train: {train_number}."
-    if coach_number:
-        summary += f" Coach: {coach_number}."
-    if result["processing_notes"]:
-        summary += " Processing: " + ", ".join(result["processing_notes"]) + "."
-
-    now = datetime.now(timezone.utc)
-    sla_policy = get_sla_policy(db)
-    sla_deadline = calculate_sla_deadline(now, classification.severity, sla_policy)
-
-    complaint = Complaint(
-        complaint_id=complaint_id,
-        idempotency_key=clean_key,
-        passenger_user_id=passenger.id,
-        passenger_name=passenger_name or passenger.email,
+    complaint, replayed, now = _register_complaint_in_db(
+        db,
+        passenger,
+        clean_description=clean_description,
+        result=result,
+        passenger_name=passenger_name,
         passenger_contact=passenger_contact,
         train_number=train_number,
         train_name=train_name,
         coach_number=coach_number,
         seat_number=seat_number,
-        journey_date=parsed_journey_date,
+        parsed_journey_date=parsed_journey_date,
         journey_from=journey_from,
         journey_to=journey_to,
-        description=clean_description or None,
-        media_type=media_type,
-        media_filename=original_filename,
-        media_path=primary_media_path,
-        transcript=result["transcript"],
-        ocr_text=result["ocr_text"],
-        extracted_metadata=json.dumps({
-            **result["metadata"],
-            "evidence_statuses": result["evidence_statuses"],
-            "vision_labels": result["vision_labels"],
-            "model_scores": result["confidence_info"].get("model_scores", {}),
-        }, ensure_ascii=False, default=str),
-        category=classification.category,
-        subcategory=classification.subcategory,
-        severity=classification.severity,
-        priority_score=classification.priority_score,
-        department=routing["department"],
-        ai_predicted_category=classification.category,
-        ai_predicted_subcategory=classification.subcategory,
-        ai_predicted_severity=classification.severity,
-        ai_predicted_department=routing["department"],
-        ai_confidence=classification.confidence,
-        ai_evidence_sources=json.dumps(result["evidence_sources"]),
-        ai_confidence_info=json.dumps(result["confidence_info"], ensure_ascii=False),
-        manual_review_required=result["manual_review_required"],
-        ai_method=result["ai_method"],
-        ai_summary=summary,
-        status="Assigned" if assignee else "Submitted",
-        human_reviewed=False,
-        sla_deadline=sla_deadline,
-        created_at=now,
-        updated_at=now,
+        clean_key=clean_key,
+        complaint_id=complaint_id,
+        validated_uploads=validated_uploads,
+        stored_paths=stored_paths,
+        saved_paths=saved_paths,
     )
-    # `assignee` is selected against current active workload before inserting the case.
-    complaint.assigned_to = assignee.username if assignee else None
-    for item, storage_path in zip(validated_uploads, stored_paths):
-        complaint.attachments.append(ComplaintAttachment(
-            filename=item["filename"],
-            media_type=item["media_type"],
-            content_type=item["content_type"],
-            size_bytes=len(item["content"]),
-            storage_path=storage_path,
-        ))
-    db.add(complaint)
-    try:
-        db.flush()
-        db.add(ComplaintAssignmentHistory(
-            complaint_pk=complaint.id,
-            from_username=None,
-            to_username=complaint.assigned_to,
-            department=complaint.department,
-            actor_username="system",
-            action="auto_assigned" if assignee else "queued_unassigned",
-        ))
-        db.add(ComplaintStatusHistory(
-            complaint_pk=complaint.id, from_status=None, to_status=complaint.status,
-            actor_username="system", note="Complaint submitted.",
-        ))
-        if assignee:
-            message = f"Complaint {complaint.complaint_id} was assigned to {assignee.username}."
-            add_notification(db, complaint, "assigned", "Complaint assigned", message, passenger=True, staff_username=assignee.username)
-        detect_and_store_duplicate_suggestions(db, complaint, now=now)
-        db.commit()
-        invalidate_estimation_cache()
-    except IntegrityError as exc:
-        db.rollback()
-        if not settings.vercel_deployment:
-            for path in saved_paths:
-                path.unlink(missing_ok=True)
-        if clean_key:
-            existing = db.query(Complaint).filter(Complaint.idempotency_key == clean_key).first()
-            if existing is not None:
-                if existing.passenger_user_id != passenger.id:
-                    raise HTTPException(409, "This idempotency key belongs to a different passenger account.") from exc
-                response.headers["X-Idempotency-Replayed"] = "true"
-                return _serialize_complaint_out(existing, db=db, include_staff_group_details=False)
-        raise HTTPException(500, "The complaint could not be saved. Please retry your submission.") from exc
-    except Exception as exc:
-        db.rollback()
-        if not settings.vercel_deployment:
-            for path in saved_paths:
-                path.unlink(missing_ok=True)
-        raise HTTPException(500, "The complaint could not be saved. Please retry your submission.") from exc
-    db.refresh(complaint)
+    if replayed:
+        response.headers["X-Idempotency-Replayed"] = "true"
+        return _serialize_complaint_out(complaint, db=db, include_staff_group_details=False)
     return _serialize_complaint_out(complaint, db=db, now=now, include_staff_group_details=False)
 
 
@@ -1925,9 +1984,59 @@ def audit_log(request: Request, limit: int = 100, db: Session = Depends(get_db))
 
 
 @app.post("/api/chatbot")
-def chatbot(payload: ChatRequest, request: Request):
+def chatbot(payload: ChatRequest, request: Request, db: Session = Depends(get_db)):
+    passenger = require_passenger(request, db)
     enforce_rate_limit(request, "chatbot", 30)
-    return reply_to_passenger(payload.message, payload.train_number, payload.coach_number)
+    if (not payload.action or payload.action == "message") and not (payload.message or "").strip():
+        raise HTTPException(422, "Enter a message to send to the assistant.")
+
+    def _submit_from_chat(conv: ChatbotConversation) -> Complaint:
+        desc = (conv.original_description or "").strip()
+        analysis = analyse_evidence(
+            desc,
+            [],
+            max_video_frames=settings.max_video_frames,
+            max_text_chars=settings.max_ai_text_chars,
+            review_threshold=settings.ai_review_threshold,
+        )
+        base_cls = analysis["classification"]
+        cls_override = Classification(
+            category=conv.category or base_cls.category,
+            subcategory=conv.subcategory or base_cls.subcategory,
+            severity=conv.severity or base_cls.severity,
+            priority_score=conv.priority_score or base_cls.priority_score,
+            department=conv.department or base_cls.department,
+            confidence=base_cls.confidence,
+            summary=f"{conv.subcategory or base_cls.subcategory} reported under {conv.category or base_cls.category}.",
+            matched_terms=base_cls.matched_terms,
+        )
+        complaint, _, _ = _register_complaint_in_db(
+            db,
+            passenger,
+            clean_description=desc,
+            result=analysis,
+            classification_override=cls_override,
+            train_number=conv.train_number,
+            coach_number=conv.coach_number,
+            seat_number=conv.seat_number,
+            parsed_journey_date=conv.journey_date,
+            clean_key=conv.conversation_id,
+        )
+        return complaint
+
+    return process_chat_turn(
+        db,
+        passenger,
+        message=payload.message,
+        conversation_id=payload.conversation_id,
+        action=payload.action,
+        train_number=payload.train_number,
+        coach_number=payload.coach_number,
+        seat_number=payload.seat_number,
+        journey_date=payload.journey_date,
+        pnr=payload.pnr,
+        submit_callback=_submit_from_chat,
+    )
 
 
 @app.get("/api/sla/policy", response_model=SLAPolicyOut)

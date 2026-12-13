@@ -523,23 +523,28 @@
             <div class="view-header">
               <div>
                 <h2>Rail Madad assistant</h2>
-                <p>Get help identifying the right category and missing journey details before filing.</p>
+                <p>Report an issue conversationally, verify journey details, and submit directly once confirmed.</p>
+              </div>
+              <div class="form-actions">
+                <span id="chat-stage-pill" class="status-badge status-submitted">New conversation</span>
+                <button type="button" id="chat-new-btn" class="btn btn-secondary btn-sm">Start new complaint</button>
               </div>
             </div>
-            <div class="card" style="max-width:780px">
+            <div class="card" style="max-width:820px">
               <div id="assistant-quick-chips" class="chip-row">
-                <button type="button" class="filter-pill" data-chat-prompt="The washroom tap has no water in coach B2">No water in coach</button>
-                <button type="button" class="filter-pill" data-chat-prompt="AC cooling and berth fan are not working">AC / fan issue</button>
-                <button type="button" class="filter-pill" data-chat-prompt="Medical emergency: a passenger is unconscious">Medical emergency</button>
+                <button type="button" class="filter-pill" data-chat-prompt="The fan is not working">Fan not working</button>
+                <button type="button" class="filter-pill" data-chat-prompt="No water in washroom tap">No water in washroom</button>
+                <button type="button" class="filter-pill" data-chat-prompt="Medical emergency: passenger needs urgent help">Medical emergency</button>
               </div>
-              <div class="chat-messages" id="chat-messages">
-                <div class="chat-bubble bot">Hello. Describe the issue you are facing. I can suggest a preliminary category and check which journey details may help.</div>
+              <div class="chat-messages" id="chat-messages" aria-live="polite">
+                <div class="chat-bubble bot">Hello. Describe the issue you are experiencing along with your train and coach number, or reply step by step.</div>
               </div>
+              <div id="chat-summary-slot"></div>
               <form id="chat-form" class="chat-form">
-                <input id="chat-input" placeholder="e.g. The fan in coach B3 is not working..." aria-label="Ask assistant" required />
-                <button class="btn btn-primary" type="submit">Send</button>
+                <input id="chat-input" placeholder="Describe your issue or enter train &amp; coach details…" aria-label="Ask assistant" />
+                <button id="chat-send-btn" class="btn btn-primary" type="submit">Send</button>
               </form>
-              <p class="micro-copy">This assistant provides preliminary guidance only and does not replace railway staff or emergency services (139 / 112).</p>
+              <p class="micro-copy">This assistant provides preliminary guidance and submits complaints only after your explicit confirmation. For emergencies call <b>139 / 112</b>.</p>
             </div>
           </section>
         </div>

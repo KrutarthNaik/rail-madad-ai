@@ -21,6 +21,9 @@ let editingQueueKey = null;
 let syncInProgress = false;
 let draftSaveTimer = null;
 let sessionSubmittedReceipts = [];
+let activeChatConversationId = null;
+let chatRequestInProgress = false;
+let lastFailedChatRequest = null;
 let notificationTimer = null;
 let passengerComplaintsCache = [];
 let complaintsById = {};
@@ -1278,6 +1281,9 @@ function setPassengerView(signedIn, email = '') {
     selectedAttachments = [];
     selectedIssueCategory = '';
     passengerComplaintsCache = [];
+    activeChatConversationId = null;
+    lastFailedChatRequest = null;
+    resetChatUi();
     $('#complaint-form')?.reset();
     if ($('#wizard-quick-summary')) $('#wizard-quick-summary').value = '';
     clearAIReview();
@@ -2046,6 +2052,9 @@ async function loadPassengerComplaints() {
     passengerComplaintsCache = Array.isArray(res.items) ? res.items : [];
   } catch (_) {
     passengerComplaintsCache = [];
+    activeChatConversationId = null;
+    lastFailedChatRequest = null;
+    resetChatUi();
   }
   renderPassengerComplaintList();
 }
@@ -3461,39 +3470,201 @@ $('#staff-user-form')?.addEventListener('submit', async event => {
 });
 
 /* ==========================================================================
-   AI Assistant Chatbot
+   AI Assistant Chatbot (Stateful Memory, Journey Extraction & Confirmation)
    ========================================================================== */
-async function sendChatbotPrompt(message) {
+const CHAT_STAGE_LABELS = {
+  collect_description: 'Step 1 · Issue details',
+  collect_journey: 'Step 2 · Journey details',
+  await_confirmation: 'Ready to confirm',
+  submitted: 'Submitted',
+};
+
+function resetChatUi(initialText = 'Hello. Describe the issue you are experiencing along with your train and coach number, or reply step by step.') {
   const messages = $('#chat-messages');
-  if (!messages || !message) return;
-  messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble user">${escapeHtml(message)}</div>`);
+  const summarySlot = $('#chat-summary-slot');
+  const pill = $('#chat-stage-pill');
+  if (messages) {
+    messages.innerHTML = `<div class="chat-bubble bot">${escapeHtml(initialText)}</div>`;
+  }
+  if (summarySlot) summarySlot.replaceChildren();
+  if (pill) {
+    pill.className = 'status-badge status-submitted';
+    pill.textContent = 'New conversation';
+  }
+  renderChatQuickReplies([
+    { label: 'Fan not working', message: 'The fan is not working' },
+    { label: 'No water in washroom', message: 'No water in washroom tap' },
+    { label: 'Medical emergency', message: 'Medical emergency: passenger needs urgent help' },
+  ]);
+}
+
+function renderChatQuickReplies(replies = []) {
+  const host = $('#assistant-quick-chips');
+  if (!host) return;
+  host.innerHTML = (replies || []).map(item => {
+    const attr = item.action
+      ? `data-chat-action="${escapeHtml(item.action)}"`
+      : `data-chat-prompt="${escapeHtml(item.message || item.label)}"`;
+    return `<button type="button" class="filter-pill" ${attr}>${escapeHtml(item.label)}</button>`;
+  }).join('');
+  host.querySelectorAll('[data-chat-prompt]').forEach(btn => {
+    btn.addEventListener('click', () => sendChatbotRequest({ message: btn.dataset.chatPrompt }));
+  });
+  host.querySelectorAll('[data-chat-action]').forEach(btn => {
+    btn.addEventListener('click', () => sendChatbotRequest({ action: btn.dataset.chatAction }));
+  });
+}
+
+function renderChatSummaryCard(response) {
+  const slot = $('#chat-summary-slot');
+  if (!slot) return;
+  const card = response.summary_card;
+  if (!card) {
+    slot.replaceChildren();
+    return;
+  }
+  const isSubmitted = response.stage === 'submitted' && response.complaint_id;
+  const actionsHtml = isSubmitted
+    ? `<div class="form-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-chat-track="${escapeHtml(response.complaint_id)}">Track complaint →</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-chat-card-action="new_complaint">Start new complaint</button>
+      </div>`
+    : `<div class="form-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-chat-card-action="confirm">Confirm &amp; Submit</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-chat-card-action="edit">Edit details</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-chat-card-action="new_complaint">Start new</button>
+      </div>`;
+
+  slot.innerHTML = `<div class="chat-summary-card">
+    <div class="chat-summary-head">
+      <strong>${isSubmitted ? `Complaint registered · ${escapeHtml(response.complaint_id)}` : 'Review complaint summary'}</strong>
+      <div class="form-actions">${renderSeverityBadge(card.severity)}${isSubmitted ? renderStatusBadge('Submitted') : ''}</div>
+    </div>
+    <div class="chat-summary-grid">
+      <div><small>Category</small><strong>${escapeHtml(card.category)} · ${escapeHtml(card.subcategory || 'General')}</strong></div>
+      <div><small>Department</small><strong>${escapeHtml(card.department)}</strong></div>
+      <div><small>Train / Coach</small><strong>${escapeHtml(card.train_number || '—')} / ${escapeHtml(card.coach_number || '—')}</strong></div>
+      ${card.seat_number ? `<div><small>Seat / Berth</small><strong>${escapeHtml(card.seat_number)}</strong></div>` : ''}
+    </div>
+    <p class="micro-copy" style="color:var(--rf-text);margin:0"><b>Issue:</b> ${escapeHtml(card.description || '')}</p>
+    ${actionsHtml}
+  </div>`;
+
+  slot.querySelector('[data-chat-track]')?.addEventListener('click', async (ev) => {
+    const cid = ev.currentTarget.dataset.chatTrack;
+    navigateTo('pax-complaints');
+    if ($('#track-id')) $('#track-id').value = cid;
+    await renderTrackedComplaint(cid);
+    await loadPassengerComplaints();
+  });
+  slot.querySelectorAll('[data-chat-card-action]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.chatCardAction;
+      if (act === 'edit') {
+        sendChatbotRequest({ action: 'edit' });
+        $('#chat-input')?.focus();
+      } else {
+        sendChatbotRequest({ action: act });
+      }
+    });
+  });
+}
+
+async function sendChatbotRequest({ message = '', action = null } = {}) {
+  const messages = $('#chat-messages');
+  const sendBtn = $('#chat-send-btn');
+  const newBtn = $('#chat-new-btn');
+  if (!messages || chatRequestInProgress) return;
+  const cleanMsg = String(message || '').trim();
+  if (!action && !cleanMsg) return;
+
+  chatRequestInProgress = true;
+  lastFailedChatRequest = null;
+  if (sendBtn) sendBtn.disabled = true;
+  if (newBtn) newBtn.disabled = true;
+
+  if (action === 'new_complaint') {
+    activeChatConversationId = null;
+  } else if (cleanMsg) {
+    messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble user">${escapeHtml(cleanMsg)}</div>`);
+  } else if (action === 'confirm') {
+    messages.insertAdjacentHTML('beforeend', '<div class="chat-bubble user">Confirm &amp; Submit complaint</div>');
+  } else if (action === 'edit') {
+    messages.insertAdjacentHTML('beforeend', '<div class="chat-bubble user">Edit details</div>');
+  }
+
+  const typingId = `chat-typing-${Date.now()}`;
+  messages.insertAdjacentHTML('beforeend', `<div id="${typingId}" class="chat-bubble bot chat-typing">Checking details…</div>`);
+  messages.scrollTop = messages.scrollHeight;
+
   try {
-    const complaintForm = $('#complaint-form');
-    const trainNumber = complaintForm ? complaintForm.elements.train_number?.value.trim() || null : null;
-    const coachNumber = complaintForm ? complaintForm.elements.coach_number?.value.trim() || null : null;
     const response = await api('/api/chatbot', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, train_number: trainNumber, coach_number: coachNumber }),
+      body: JSON.stringify({
+        message: cleanMsg,
+        conversation_id: activeChatConversationId,
+        action: action || 'message',
+      }),
     });
-    messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble bot">${escapeHtml(response.reply)}<br><br><b>Suggested category:</b> ${escapeHtml(response.detected_category)}<br><b>Suggested urgency:</b> ${escapeHtml(response.detected_severity)}<br><b>Department:</b> ${escapeHtml(response.suggested_department)}</div>`);
+    document.getElementById(typingId)?.remove();
+
+    if (action === 'new_complaint') {
+      resetChatUi(response.reply);
+      activeChatConversationId = response.conversation_id || null;
+      return;
+    }
+
+    activeChatConversationId = response.conversation_id || activeChatConversationId;
+    const bubbleClass = response.is_emergency ? 'chat-bubble bot is-emergency' : 'chat-bubble bot';
+    messages.insertAdjacentHTML('beforeend', `<div class="${bubbleClass}">${escapeHtml(response.reply)}</div>`);
+
+    const pill = $('#chat-stage-pill');
+    if (pill) {
+      const stageCls = response.stage === 'submitted'
+        ? 'status-resolved'
+        : (response.stage === 'await_confirmation' ? 'status-assigned' : 'status-under-review');
+      pill.className = `status-badge ${stageCls}`;
+      pill.textContent = CHAT_STAGE_LABELS[response.stage] || 'In conversation';
+    }
+    renderChatSummaryCard(response);
+    renderChatQuickReplies(response.quick_replies || []);
+    if (response.stage === 'submitted' && response.complaint_id) {
+      await loadPassengerComplaints();
+      showToast(`Complaint ${response.complaint_id} submitted via assistant.`, 'success');
+    }
   } catch (error) {
-    messages.insertAdjacentHTML('beforeend', `<div class="chat-bubble bot">${escapeHtml(error.message)}</div>`);
+    document.getElementById(typingId)?.remove();
+    lastFailedChatRequest = { message: cleanMsg, action };
+    const retryBtnId = `chat-retry-${Date.now()}`;
+    messages.insertAdjacentHTML(
+      'beforeend',
+      `<div class="chat-bubble bot is-error">${escapeHtml(error.message)} <button type="button" id="${retryBtnId}" class="update-btn" style="margin-left:8px">Retry</button></div>`
+    );
+    document.getElementById(retryBtnId)?.addEventListener('click', () => {
+      if (lastFailedChatRequest) sendChatbotRequest(lastFailedChatRequest);
+    });
+  } finally {
+    chatRequestInProgress = false;
+    if (sendBtn) sendBtn.disabled = false;
+    if (newBtn) newBtn.disabled = false;
+    messages.scrollTop = messages.scrollHeight;
   }
-  messages.scrollTop = messages.scrollHeight;
 }
 
 $('#chat-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const input = $('#chat-input');
   const message = input.value.trim();
-  if (!message) return;
+  if (!message || chatRequestInProgress) return;
   input.value = '';
-  await sendChatbotPrompt(message);
+  await sendChatbotRequest({ message });
 });
 
-document.querySelectorAll('[data-chat-prompt]').forEach(btn => {
-  btn.addEventListener('click', () => sendChatbotPrompt(btn.dataset.chatPrompt));
+$('#chat-new-btn')?.addEventListener('click', () => sendChatbotRequest({ action: 'new_complaint' }));
+
+document.querySelectorAll('#assistant-quick-chips [data-chat-prompt]').forEach(btn => {
+  btn.addEventListener('click', () => sendChatbotRequest({ message: btn.dataset.chatPrompt }));
 });
 
 /* ==========================================================================

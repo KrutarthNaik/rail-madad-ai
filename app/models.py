@@ -270,3 +270,29 @@ class MaintenanceRecommendationAction(Base):
     acted_by: Mapped[str] = mapped_column(String(120))
     acted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     incident_count_at_action: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ChatbotConversation(Base):
+    __tablename__ = "chatbot_conversations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    conversation_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    passenger_user_id: Mapped[int] = mapped_column(Integer, ForeignKey("passenger_users.id"), index=True)
+    original_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    category: Mapped[str] = mapped_column(String(80), default="Other")
+    subcategory: Mapped[str] = mapped_column(String(100), default="General complaint")
+    severity: Mapped[str] = mapped_column(String(20), default="Medium")
+    priority_score: Mapped[int] = mapped_column(Integer, default=50)
+    department: Mapped[str] = mapped_column(String(100), default="General Helpdesk")
+    train_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    coach_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    seat_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    pnr_masked: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    journey_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    stage: Mapped[str] = mapped_column(String(40), default="collect_description")
+    submission_status: Mapped[str] = mapped_column(String(30), default="draft")
+    submitted_complaint_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    missing_fields_json: Mapped[str] = mapped_column(Text, default="[]")
+    invalid_fields_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
