@@ -402,10 +402,10 @@ $('#evidence-dialog-close')?.addEventListener('click', () => {
 const NAV_CONFIG = {
   passenger: [
     { id: 'pax-home', label: 'Home', icon: 'home', subtitle: 'Overview & quick actions', breadcrumb: 'Passenger Portal' },
-    { id: 'pax-report', label: 'Report an issue', icon: 'plus', subtitle: '4-step guided registration', breadcrumb: 'Passenger Portal' },
+    { id: 'pax-report', label: 'Report', icon: 'plus', subtitle: '4-step guided registration', breadcrumb: 'Passenger Portal' },
     { id: 'pax-complaints', label: 'My complaints', icon: 'list', subtitle: 'Track & confirm resolution', breadcrumb: 'Passenger Portal' },
     { id: 'pax-updates', label: 'Notifications', icon: 'bell', subtitle: 'Status updates & alerts', breadcrumb: 'Passenger Portal', badgeKey: 'unread' },
-    { id: 'pax-assistant', label: 'AI Assistant', icon: 'message', subtitle: 'Preliminary guidance', breadcrumb: 'Passenger Portal' },
+    { id: 'pax-assistant', label: 'Assistance', icon: 'message', subtitle: 'AI triage & journey support', breadcrumb: 'Passenger Portal' },
   ],
   offline: [
     { id: 'pax-report', label: 'Offline Drafts', icon: 'plus', subtitle: 'Local device queue', breadcrumb: 'Offline Mode' },
@@ -1557,6 +1557,18 @@ const CATEGORY_ICONS = {
   'Other': 'message',
 };
 
+const CATEGORY_DESCRIPTIONS = {
+  'Cleanliness': 'Washrooms, coach floors, linen & waste',
+  'Coach Maintenance': 'Berths, doors, windows & fittings',
+  'Electrical': 'Fans, AC cooling, lights & charging sockets',
+  'Water Supply': 'Tap water availability & leakage',
+  'Staff Behaviour': 'Onboard crew conduct & assistance',
+  'Security': 'Theft, harassment or urgent safety alerts',
+  'Catering': 'Food quality, hygiene & overcharging',
+  'Medical Assistance': 'Urgent illness, injury or first-aid help',
+  'Other': 'General rail feedback or mixed issues',
+};
+
 function renderWizardCategoryGrid() {
   const grid = $('#category-grid');
   if (!grid) return;
@@ -1564,9 +1576,13 @@ function renderWizardCategoryGrid() {
     const isEmergency = cat === 'Medical Assistance' || cat === 'Security';
     const selected = selectedIssueCategory === cat;
     const iconName = CATEGORY_ICONS[cat] || 'dot';
+    const desc = CATEGORY_DESCRIPTIONS[cat] || 'Railway journey issue';
     return `<button type="button" class="category-card ${selected ? 'is-selected' : ''} ${isEmergency ? 'is-emergency' : ''}" data-select-category="${escapeHtml(cat)}" role="radio" aria-checked="${selected ? 'true' : 'false'}">
       <span class="category-tile-icon" aria-hidden="true">${iconSvg(iconName, 17)}</span>
-      <span>${escapeHtml(cat)}</span>
+      <span class="category-card-body">
+        <span class="category-card-title">${escapeHtml(cat)}</span>
+        <span class="category-card-sub">${escapeHtml(desc)}</span>
+      </span>
     </button>`;
   }).join('');
   grid.querySelectorAll('[data-select-category]').forEach(btn => {
@@ -2811,7 +2827,7 @@ function renderTrendChart(container, dailyTrend = []) {
     const barH = Math.max(val > 0 ? 8 : 3, Math.round((val / maxCount) * 105));
     const x = Math.round(i * barSlot + (barSlot - barW) / 2);
     const y = 122 - barH;
-    const fill = val > 0 ? '#4F46E5' : '#E2E8F0';
+    const fill = val > 0 ? (val === maxCount ? '#0E7490' : '#0369A1') : '#E2E8F0';
     return `<g><title>${escapeHtml(d.label)}: ${val} complaints</title><rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="4" fill="${fill}"/><text x="${x + barW / 2}" y="140" font-size="9" text-anchor="middle" fill="#475569">${i % 2 === 0 || i === dailyTrend.length - 1 ? escapeHtml(d.label) : ''}</text></g>`;
   }).join('');
   const total14 = dailyTrend.reduce((s, d) => s + Number(d.count || 0), 0);

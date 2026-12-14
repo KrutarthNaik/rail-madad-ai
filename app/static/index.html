@@ -13,22 +13,62 @@
        ====================================================================== -->
   <section id="auth-shell" class="auth-shell" aria-label="Sign in to Rail Madad AI">
     <main class="auth-main-panel">
-      <div class="auth-header-brand">
-        <div class="auth-logo">
-          <span class="auth-logo-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="4"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="M8 21l2-4"/><path d="M16 21l-2-4"/><circle cx="8.5" cy="14" r="1"/><circle cx="15.5" cy="14" r="1"/></svg>
-          </span>
-          <span class="auth-logo-text"><strong>Rail Madad AI</strong><small>Passenger Assistance &amp; Grievance Control</small></span>
-        </div>
-        <svg class="auth-track-motif" viewBox="0 0 72 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <path d="M4 10H68" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
-          <circle cx="14" cy="10" r="3" fill="#4F46E5"/>
-          <circle cx="38" cy="10" r="3" fill="#4F46E5"/>
-          <circle cx="60" cy="10" r="3.5" fill="#14B8A6"/>
-        </svg>
-      </div>
+      <div class="auth-showcase-grid">
+        <aside class="auth-showcase-panel" aria-label="RailNova platform overview">
+          <div class="auth-showcase-top">
+            <div class="auth-header-brand">
+              <div class="auth-logo">
+                <span class="auth-logo-mark" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="14" rx="4"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="M8 21l2-4"/><path d="M16 21l-2-4"/><circle cx="8.5" cy="14" r="1"/><circle cx="15.5" cy="14" r="1"/></svg>
+                </span>
+                <span class="auth-logo-text"><strong>Rail Madad AI</strong><small>RailNova Passenger &amp; Operations Platform</small></span>
+              </div>
+              <span class="auth-platform-pill">RailNova AI</span>
+            </div>
 
-      <div class="auth-card">
+            <h1 class="auth-showcase-headline">Your journey. <span>Our responsibility.</span></h1>
+            <p class="auth-showcase-copy">Report onboard or station issues in moments, follow verified resolution milestones, and coordinate railway operations from one calm workspace.</p>
+
+            <div class="auth-corridor-illustration" aria-hidden="true">
+              <svg viewBox="0 0 440 160" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="rnTrackGlow" x1="20" y1="118" x2="420" y2="118" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#0369A1" stop-opacity="0.35"/>
+                    <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.9"/>
+                    <stop offset="100%" stop-color="#10B981" stop-opacity="0.85"/>
+                  </linearGradient>
+                </defs>
+                <rect x="16" y="18" width="408" height="124" rx="16" fill="#0B273A" stroke="#16405B"/>
+                <path d="M36 112H404" stroke="#184764" stroke-width="4" stroke-linecap="round"/>
+                <path d="M36 112H368" stroke="url(#rnTrackGlow)" stroke-width="4" stroke-linecap="round"/>
+                <rect x="64" y="54" width="154" height="44" rx="12" fill="#0F354F" stroke="#22D3EE" stroke-opacity="0.45"/>
+                <path d="M218 54H244C256 54 268 68 272 82C274 90 268 98 258 98H218V54Z" fill="#0369A1" stroke="#38BDF8" stroke-opacity="0.5"/>
+                <rect x="80" y="66" width="26" height="16" rx="4" fill="#164E63" stroke="#22D3EE" stroke-opacity="0.45"/>
+                <rect x="114" y="66" width="26" height="16" rx="4" fill="#164E63" stroke="#22D3EE" stroke-opacity="0.45"/>
+                <rect x="148" y="66" width="26" height="16" rx="4" fill="#164E63" stroke="#22D3EE" stroke-opacity="0.45"/>
+                <rect x="182" y="66" width="26" height="16" rx="4" fill="#164E63" stroke="#22D3EE" stroke-opacity="0.45"/>
+                <path d="M226 66H243C251 66 257 73 259 82H226V66Z" fill="#BAE6FD" fill-opacity="0.85"/>
+                <circle cx="90" cy="112" r="5" fill="#22D3EE"/>
+                <circle cx="195" cy="112" r="5" fill="#22D3EE"/>
+                <circle cx="300" cy="112" r="5" fill="#0369A1" stroke="#38BDF8" stroke-width="2"/>
+                <circle cx="368" cy="112" r="6" fill="#10B981" stroke="#D1FAE5" stroke-width="2"/>
+              </svg>
+              <div class="auth-corridor-stages" aria-label="Platform capabilities">
+                <span class="auth-stage-chip"><span class="auth-stage-dot"></span>Multimodal AI triage</span>
+                <span class="auth-stage-chip"><span class="auth-stage-dot"></span>Live SLA tracking</span>
+                <span class="auth-stage-chip"><span class="auth-stage-dot is-emerald"></span>Verified closure</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="auth-showcase-footer">
+            <span>Rail emergency helpline</span>
+            <strong>Dial 139 or 112</strong>
+          </div>
+        </aside>
+
+        <div class="auth-form-panel">
+          <div class="auth-card">
         <div id="auth-offline-notice" class="auth-offline-box hidden" role="status" aria-live="polite">
           <strong>You appear to be offline</strong>
           <span>Local drafts stay on this device only and have not reached railway staff. Call <b>139 / 112</b> for emergencies.</span>
@@ -127,6 +167,8 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
           <span>Session-protected access · Rail Madad AI prototype</span>
         </div>
+          </div>
+        </div>
       </div>
     </main>
   </section>
@@ -216,6 +258,7 @@
           <section id="view-pax-home" class="portal-view">
             <div class="hero-banner">
               <div>
+                <span class="hero-eyebrow">RailNova Passenger Service</span>
                 <h2 id="pax-welcome-heading">Welcome aboard</h2>
                 <p>Report onboard, station, catering, or safety concerns in four guided steps and follow transparent railway progress.</p>
                 <div class="hero-actions">
@@ -484,7 +527,7 @@
                 </div>
                 <div class="form-actions">
                   <input id="pax-complaints-search" class="rf-input" style="min-height:38px;margin:0;width:210px" type="search" placeholder="Search ID, train, issue…" aria-label="Search my complaints" />
-                  <select id="pax-complaints-status" class="rf-select" style="min-height:38px;margin:0;width:155px" aria-label="Filter by status">
+                  <select id="pax-complaints-status" class="rf-select" style="margin:0;min-width:148px" aria-label="Filter by status">
                     <option value="">All statuses</option>
                     <option>Submitted</option><option>Under Review</option><option>Assigned</option>
                     <option>In Progress</option><option>Resolved</option><option>Closed</option><option>Escalated</option>
@@ -521,6 +564,18 @@
               </div>
             </div>
             <div class="card chat-shell-card">
+              <div class="chat-concierge-banner">
+                <div class="chat-concierge-id">
+                  <span class="chat-concierge-avatar" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                  </span>
+                  <div>
+                    <strong>RailNova Concierge</strong>
+                    <small>Context-aware complaint triage, tracking &amp; guidance</small>
+                  </div>
+                </div>
+                <span class="badge" style="background:rgba(34,211,238,0.16);border-color:rgba(34,211,238,0.42);color:#E0F2FE;">Online triage</span>
+              </div>
               <div id="assistant-quick-chips" class="chip-row">
                 <button type="button" class="filter-pill" data-chat-prompt="The fan is not working">Fan not working</button>
                 <button type="button" class="filter-pill" data-chat-prompt="No water in washroom tap">No water in washroom</button>
@@ -871,7 +926,7 @@
       </main>
 
       <footer class="app-footer">
-        <span><strong>Rail Madad AI</strong> · Aurora Design System</span>
+        <span><strong>Rail Madad AI</strong> · RailNova Experience</span>
         <span>Not an official Indian Railways service · Emergency helpline: 139 / 112</span>
       </footer>
     </div>
@@ -888,11 +943,11 @@
       </button>
       <button type="button" class="bottom-nav-btn" data-pax-nav="pax-complaints">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-        <span>Complaints</span>
+        <span>My complaints</span>
       </button>
-      <button type="button" class="bottom-nav-btn" data-pax-nav="pax-updates">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-        <span>Updates</span>
+      <button type="button" class="bottom-nav-btn" data-pax-nav="pax-assistant">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Assistance</span>
       </button>
     </nav>
   </div>
