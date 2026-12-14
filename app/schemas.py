@@ -331,7 +331,7 @@ class JourneyLookupOut(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(default="", max_length=2000)
     conversation_id: str | None = Field(default=None, max_length=64)
-    action: str | None = Field(default=None, pattern=r"^(message|confirm|edit|new_complaint)$")
+    action: str | None = Field(default=None, pattern=r"^(message|confirm|edit|new_complaint|cancel)$")
     train_number: str | None = None
     coach_number: str | None = None
     seat_number: str | None = None

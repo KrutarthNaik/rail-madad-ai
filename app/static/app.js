@@ -24,10 +24,13 @@ let sessionSubmittedReceipts = [];
 let activeChatConversationId = null;
 let chatRequestInProgress = false;
 let lastFailedChatRequest = null;
+let lastToastedChatSubmissionId = '';
 let notificationTimer = null;
 let passengerComplaintsCache = [];
 let complaintsById = {};
 let lastAnalyticsSnapshot = null;
+let adminRefreshSeq = 0;
+let staffRefreshSeq = 0;
 
 let dashboardPage = 1;
 let dashboardPages = 1;
@@ -2635,6 +2638,7 @@ async function openComplaintDetailInto(complaintId, paneSelector, { onUpdated, s
    ========================================================================== */
 async function refreshStaffWorkspace() {
   if (!staffRole || staffRole === 'admin') return;
+  const seq = ++staffRefreshSeq;
   const listEl = $('#staff-queue-list');
   try {
     let statusParam = $('#staff-filter-status')?.value || '';
@@ -2663,6 +2667,7 @@ async function refreshStaffWorkspace() {
         grouping: groupParam,
       })),
     ]);
+    if (seq !== staffRefreshSeq) return;
     indexComplaints(pageData.items || []);
     lastAnalyticsSnapshot = metrics;
     if ($('#staff-kpi-assigned')) $('#staff-kpi-assigned').textContent = String(metrics.total_complaints || 0);
@@ -2851,7 +2856,7 @@ function renderAttentionCentre(metrics) {
       if (act === 'critical') $('#filter-severity').value = 'Critical';
       else if (act === 'overdue') $('#filter-sla').value = 'true';
       else if (act === 'unassigned') $('#filter-unassigned').value = 'true';
-      else if (act === 'reopened') $('#filter-search').value = '';
+      else if (act === 'reopened' && $('#filter-reopened')) $('#filter-reopened').value = 'true';
       dashboardPage = 1;
       navigateTo('admin-complaints');
       await refreshDashboard();
@@ -2860,7 +2865,7 @@ function renderAttentionCentre(metrics) {
 }
 
 function resetAdminFilters() {
-  ['#filter-search', '#filter-status', '#filter-severity', '#filter-category', '#filter-department', '#filter-unassigned', '#filter-sla', '#filter-grouping', '#filter-review-queue'].forEach(sel => {
+  ['#filter-search', '#filter-status', '#filter-severity', '#filter-category', '#filter-department', '#filter-unassigned', '#filter-sla', '#filter-reopened', '#filter-grouping', '#filter-review-queue'].forEach(sel => {
     const el = $(sel);
     if (el) el.value = '';
   });
@@ -3012,6 +3017,7 @@ async function refreshDashboard() {
   if (staffRole && staffRole !== 'admin') {
     return refreshStaffWorkspace();
   }
+  const seq = ++adminRefreshSeq;
   const msgEl = $('#dashboard-message');
   if (msgEl) msgEl.textContent = 'Loading control centre data…';
   try {
@@ -3028,11 +3034,13 @@ async function refreshDashboard() {
         department: $('#filter-department')?.value || '',
         unassigned: $('#filter-unassigned')?.value || '',
         sla_overdue: $('#filter-sla')?.value || '',
+        reopened: $('#filter-reopened')?.value || '',
         grouping: $('#filter-grouping')?.value || '',
         review_queue: staffRole === 'admin' ? ($('#filter-review-queue')?.value || '') : '',
       })),
       api('/api/audit?limit=30'),
     ]);
+    if (seq !== adminRefreshSeq) return;
     indexComplaints(complaints.items || []);
     lastAnalyticsSnapshot = metrics;
 
@@ -3241,10 +3249,20 @@ async function refreshNotifications() {
   } catch (_) {}
 }
 
+let visibilityPollBound = false;
 function startNotificationPolling() {
   if (notificationTimer) clearInterval(notificationTimer);
-  notificationTimer = setInterval(refreshNotifications, 15000);
-  refreshNotifications();
+  notificationTimer = setInterval(() => {
+    if (document.hidden || !navigator.onLine) return;
+    refreshNotifications();
+  }, 15000);
+  if (!visibilityPollBound) {
+    visibilityPollBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && navigator.onLine) refreshNotifications();
+    });
+  }
+  if (!document.hidden && navigator.onLine) refreshNotifications();
 }
 
 $('#refresh-btn')?.addEventListener('click', refreshDashboard);
@@ -3342,7 +3360,7 @@ async function reloadMaintenanceIntelligence() {
   } catch (_) {}
 }
 
-['#filter-status', '#filter-severity', '#filter-category', '#filter-department', '#filter-unassigned', '#filter-sla', '#filter-grouping', '#filter-review-queue'].forEach(selector => $(selector)?.addEventListener('change', () => {
+['#filter-status', '#filter-severity', '#filter-category', '#filter-department', '#filter-unassigned', '#filter-sla', '#filter-reopened', '#filter-grouping', '#filter-review-queue'].forEach(selector => $(selector)?.addEventListener('change', () => {
   dashboardPage = 1;
   refreshDashboard();
 }));
@@ -3521,6 +3539,7 @@ const CHAT_STAGE_LABELS = {
 };
 
 function resetChatUi(initialText = 'Hello. Describe the issue you are experiencing along with your train and coach number, or reply step by step.') {
+  lastToastedChatSubmissionId = '';
   const messages = $('#chat-messages');
   const summarySlot = $('#chat-summary-slot');
   const pill = $('#chat-stage-pill');
@@ -3632,6 +3651,8 @@ async function sendChatbotRequest({ message = '', action = null } = {}) {
     messages.insertAdjacentHTML('beforeend', '<div class="chat-bubble user">Confirm &amp; Submit complaint</div>');
   } else if (action === 'edit') {
     messages.insertAdjacentHTML('beforeend', '<div class="chat-bubble user">Edit details</div>');
+  } else if (action === 'cancel') {
+    messages.insertAdjacentHTML('beforeend', '<div class="chat-bubble user">Cancel draft</div>');
   }
 
   const typingId = `chat-typing-${Date.now()}`;
@@ -3658,7 +3679,23 @@ async function sendChatbotRequest({ message = '', action = null } = {}) {
 
     activeChatConversationId = response.conversation_id || activeChatConversationId;
     const bubbleClass = response.is_emergency ? 'chat-bubble bot is-emergency' : 'chat-bubble bot';
-    messages.insertAdjacentHTML('beforeend', `<div class="${bubbleClass}">${escapeHtml(response.reply)}</div>`);
+    const trackInlineId = (
+      response.track_complaint_id &&
+      (!response.summary_card || ['complaint_status_enquiry', 'resolution_time_enquiry', 'feedback_or_reopen_assistance'].includes(response.intent))
+    ) ? response.track_complaint_id : '';
+    const trackBtnHtml = trackInlineId
+      ? `<div style="margin-top:8px"><button type="button" class="btn btn-secondary btn-sm" data-inline-track="${escapeHtml(trackInlineId)}">Open ${escapeHtml(trackInlineId)} timeline →</button></div>`
+      : '';
+    messages.insertAdjacentHTML('beforeend', `<div class="${bubbleClass}">${escapeHtml(response.reply)}${trackBtnHtml}</div>`);
+    if (trackInlineId) {
+      messages.lastElementChild?.querySelector('[data-inline-track]')?.addEventListener('click', async (ev) => {
+        const cid = ev.currentTarget.dataset.inlineTrack;
+        navigateTo('pax-complaints');
+        if ($('#track-id')) $('#track-id').value = cid;
+        await renderTrackedComplaint(cid);
+        await loadPassengerComplaints();
+      });
+    }
 
     const pill = $('#chat-stage-pill');
     if (pill) {
@@ -3666,11 +3703,14 @@ async function sendChatbotRequest({ message = '', action = null } = {}) {
         ? 'status-resolved'
         : (response.stage === 'await_confirmation' ? 'status-assigned' : 'status-under-review');
       pill.className = `status-badge ${stageCls}`;
-      pill.textContent = CHAT_STAGE_LABELS[response.stage] || 'In conversation';
+      pill.textContent = response.submission_status === 'cancelled'
+        ? 'Draft cancelled'
+        : (CHAT_STAGE_LABELS[response.stage] || 'In conversation');
     }
     renderChatSummaryCard(response);
     renderChatQuickReplies(response.quick_replies || []);
-    if (response.stage === 'submitted' && response.complaint_id) {
+    if (response.stage === 'submitted' && response.complaint_id && response.complaint_id !== lastToastedChatSubmissionId) {
+      lastToastedChatSubmissionId = response.complaint_id;
       await loadPassengerComplaints();
       showToast(`Complaint ${response.complaint_id} submitted via assistant.`, 'success');
     }
@@ -3678,13 +3718,19 @@ async function sendChatbotRequest({ message = '', action = null } = {}) {
     document.getElementById(typingId)?.remove();
     lastFailedChatRequest = { message: cleanMsg, action };
     const retryBtnId = `chat-retry-${Date.now()}`;
+    const offlineBtnId = `chat-offline-${Date.now()}`;
+    const isOfflineErr = !navigator.onLine || error instanceof TypeError || !error.status;
+    const friendlyMsg = isOfflineErr
+      ? 'Assistant is offline or the backend is unreachable. Offline drafts in "Report an issue" stay on this device until synced and have not reached railway staff; call 139 / 112 for emergencies.'
+      : error.message;
     messages.insertAdjacentHTML(
       'beforeend',
-      `<div class="chat-bubble bot is-error">${escapeHtml(error.message)} <button type="button" id="${retryBtnId}" class="update-btn" style="margin-left:8px">Retry</button></div>`
+      `<div class="chat-bubble bot is-error">${escapeHtml(friendlyMsg)} <div class="form-actions" style="margin-top:8px"><button type="button" id="${retryBtnId}" class="update-btn">Retry</button>${isOfflineErr ? `<button type="button" id="${offlineBtnId}" class="btn btn-secondary btn-sm">Open Report form</button>` : ''}</div></div>`
     );
     document.getElementById(retryBtnId)?.addEventListener('click', () => {
       if (lastFailedChatRequest) sendChatbotRequest(lastFailedChatRequest);
     });
+    document.getElementById(offlineBtnId)?.addEventListener('click', () => navigateTo('pax-report'));
   } finally {
     chatRequestInProgress = false;
     if (sendBtn) sendBtn.disabled = false;

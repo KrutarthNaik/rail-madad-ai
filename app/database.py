@@ -154,7 +154,7 @@ def migrate_sla_schema() -> None:
                     created_dt = created_dt.astimezone(timezone.utc)
                 deadline_dt = created_dt + timedelta(minutes=int(defaults.get(severity, defaults["Medium"])))
                 if engine.dialect.name == "sqlite":
-                    deadline_val: datetime | str = deadline_dt.replace(tzinfo=None)
+                    deadline_val: datetime | str = deadline_dt.replace(tzinfo=None).isoformat(sep=" ")
                 else:
                     deadline_val = deadline_dt
                 connection.execute(
@@ -231,7 +231,16 @@ def migrate_offline_idempotency_schema() -> None:
 
 
 def migrate_chatbot_schema() -> None:
-    """Create persistent passenger chatbot conversation table without modifying existing records."""
+    """Create or extend persistent passenger chatbot conversation table without modifying existing records."""
     from app.models import ChatbotConversation
 
     ChatbotConversation.__table__.create(bind=engine, checkfirst=True)
+    columns = {column["name"] for column in inspect(engine).get_columns("chatbot_conversations")}
+    with engine.begin() as connection:
+        for col_name, ddl in (
+            ("current_intent", "VARCHAR(50)"),
+            ("referenced_complaint_id", "VARCHAR(40)"),
+            ("recent_messages_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if col_name not in columns:
+                connection.execute(text(f"ALTER TABLE chatbot_conversations ADD COLUMN {col_name} {ddl}"))

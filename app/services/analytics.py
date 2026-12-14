@@ -127,14 +127,40 @@ def dashboard_metrics(
         if (dl := as_utc(item.sla_deadline)) is not None and dl <= as_of_utc
     )
     sla_auto_escalated_count = base.filter(Complaint.sla_escalated_at.isnot(None)).count()
-    incident_groups = db.query(IncidentGroup).order_by(IncidentGroup.updated_at.desc()).all()
+    if staff_username:
+        staff_complaint_rows = base.with_entities(Complaint.id, Complaint.incident_group_id).all()
+        staff_pks = {row[0] for row in staff_complaint_rows}
+        staff_group_ids = {row[1] for row in staff_complaint_rows if row[1] is not None}
+        incident_groups = (
+            db.query(IncidentGroup)
+            .filter(IncidentGroup.id.in_(staff_group_ids))
+            .order_by(IncidentGroup.updated_at.desc())
+            .all()
+            if staff_group_ids
+            else []
+        )
+        if staff_pks:
+            dup_scope = or_(
+                ComplaintDuplicateSuggestion.complaint_pk.in_(staff_pks),
+                ComplaintDuplicateSuggestion.candidate_complaint_pk.in_(staff_pks),
+            )
+            pending_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "pending", dup_scope).count()
+            confirmed_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "confirmed", dup_scope).count()
+            rejected_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "rejected", dup_scope).count()
+        else:
+            pending_dup_count = confirmed_dup_count = rejected_dup_count = 0
+        group_members_query = db.query(Complaint).filter(Complaint.id.in_(staff_pks), Complaint.incident_group_id.isnot(None)) if staff_pks else None
+    else:
+        incident_groups = db.query(IncidentGroup).order_by(IncidentGroup.updated_at.desc()).all()
+        pending_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "pending").count()
+        confirmed_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "confirmed").count()
+        rejected_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "rejected").count()
+        group_members_query = db.query(Complaint).filter(Complaint.incident_group_id.isnot(None))
+
     grouped_complaints_count = base.filter(Complaint.incident_group_id.isnot(None)).count()
-    pending_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "pending").count()
-    confirmed_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "confirmed").count()
-    rejected_dup_count = db.query(ComplaintDuplicateSuggestion).filter(ComplaintDuplicateSuggestion.status == "rejected").count()
     top_incidents = []
-    if incident_groups:
-        group_members = db.query(Complaint).filter(Complaint.incident_group_id.isnot(None)).all()
+    if incident_groups and group_members_query is not None:
+        group_members = group_members_query.all()
         by_group: dict[int, list[Complaint]] = {}
         for m in group_members:
             if m.incident_group_id is not None:

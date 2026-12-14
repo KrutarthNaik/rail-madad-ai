@@ -318,3 +318,176 @@ def test_confirmation_submission_and_duplicate_prevention(chatbot_env):
     db = testing_session()
     assert db.query(Complaint).count() == 1
     db.close()
+
+
+def test_greeting_help_gratitude_and_out_of_scope_without_forcing_journey(chatbot_env):
+    app, testing_session = chatbot_env
+    client = _register_passenger(app, "pax8@example.com")
+
+    greet = client.post("/api/chatbot", json={"message": "Namaste"}).json()
+    assert greet["intent"] == "greeting"
+    assert greet["stage"] == "collect_description"
+    assert "train" not in greet["reply"].lower() or "step by step" in greet["reply"].lower()
+    cid = greet["conversation_id"]
+
+    how_to = client.post("/api/chatbot", json={"conversation_id": cid, "message": "How do I register a complaint?"}).json()
+    assert how_to["intent"] == "app_usage_help"
+    assert "report an issue" in how_to["reply"].lower()
+    assert how_to["collected"]["description"] in ("", None)
+    assert how_to["stage"] == "collect_description"
+
+    oos = client.post("/api/chatbot", json={"conversation_id": cid, "message": "What is the weather in Mumbai today?"}).json()
+    assert oos["intent"] == "unsupported_out_of_scope"
+    assert "rail madad" in oos["reply"].lower()
+    assert oos["collected"]["description"] in ("", None)
+
+    thanks = client.post("/api/chatbot", json={"conversation_id": cid, "message": "Shukriya!"}).json()
+    assert thanks["intent"] == "gratitude_closing"
+    assert "welcome" in thanks["reply"].lower()
+
+    db = testing_session()
+    assert db.query(Complaint).count() == 0
+    db.close()
+
+
+def test_inline_coach_hinglish_seat_correction_and_cancel_draft(chatbot_env):
+    app, testing_session = chatbot_env
+    client = _register_passenger(app, "pax9@example.com")
+
+    # Inline coach inside problem description ("The fan in B3 is not working")
+    res1 = client.post("/api/chatbot", json={"message": "The fan in B3 is not working."}).json()
+    cid = res1["conversation_id"]
+    assert res1["detected_category"] == "Electrical"
+    assert res1["collected"]["coach_number"] == "B3"
+    assert res1["missing_details"] == ["train number"]
+
+    # Correction phrased naturally + seat extraction
+    res2 = client.post(
+        "/api/chatbot",
+        json={"conversation_id": cid, "message": "Actually change my coach to A1 and my seat is 45"},
+    ).json()
+    assert res2["detected_category"] == "Electrical"
+    assert res2["collected"]["coach_number"] == "A1"
+    assert res2["collected"]["seat_number"] == "45"
+    assert res2["missing_details"] == ["train number"]
+
+    # Gratitude during an active draft must preserve context instead of overwriting description
+    res3 = client.post("/api/chatbot", json={"conversation_id": cid, "message": "Thank you"}).json()
+    assert res3["intent"] == "gratitude_closing"
+    assert res3["collected"]["coach_number"] == "A1"
+    assert res3["collected"]["description"] == "The fan in B3 is not working."
+
+    # Cancel draft resets unsent fields without affecting DB
+    cancelled = client.post("/api/chatbot", json={"conversation_id": cid, "action": "cancel"}).json()
+    assert cancelled["intent"] == "cancel_draft"
+    assert cancelled["submission_status"] == "cancelled"
+    assert cancelled["collected"]["description"] is None
+    assert cancelled["collected"]["coach_number"] is None
+
+    # Hinglish complaint phrasing
+    hinglish = client.post(
+        "/api/chatbot",
+        json={"action": "new_complaint", "message": "Coach B2 mein pankha nahi chal raha"},
+    ).json()
+    assert hinglish["detected_category"] == "Electrical"
+    assert hinglish["collected"]["coach_number"] == "B2"
+
+    db = testing_session()
+    assert db.query(Complaint).count() == 0
+    db.close()
+
+
+def test_status_eta_reopen_multiple_complaint_ambiguity_and_isolation(chatbot_env):
+    app, _ = chatbot_env
+    pax_a = _register_passenger(app, "pax_track_a@example.com")
+    pax_b = _register_passenger(app, "pax_track_b@example.com")
+
+    # Passenger B with zero complaints gets clear no-complaints reply
+    none_res = pax_b.post("/api/chatbot", json={"message": "Where is my complaint?"}).json()
+    assert none_res["intent"] == "complaint_status_enquiry"
+    assert "no submitted complaints" in none_res["reply"].lower()
+
+    # Submit two complaints for Passenger A
+    c1_res = pax_a.post(
+        "/api/complaints",
+        data={"description": "Washroom tap has no water", "train_number": "12951", "coach_number": "B1"},
+    ).json()
+    c2_res = pax_a.post(
+        "/api/complaints",
+        data={"description": "Overhead light flickering", "train_number": "12952", "coach_number": "A2"},
+    ).json()
+    cid1 = c1_res["complaint_id"]
+    cid2 = c2_res["complaint_id"]
+
+    # Ambiguity when asking without specifying ID
+    amb = pax_a.post("/api/chatbot", json={"message": "What is the status of my complaint?"}).json()
+    chat_id = amb["conversation_id"]
+    assert amb["intent"] == "complaint_status_enquiry"
+    assert cid1 in amb["reply"] and cid2 in amb["reply"]
+    assert "which complaint" in amb["reply"].lower()
+    assert amb["track_complaint_id"] is None
+
+    # Explicit ID query resolves exact complaint, remembers context for follow-up ETA & reopen enquiries
+    specific = pax_a.post("/api/chatbot", json={"conversation_id": chat_id, "message": f"Check status of {cid2}"}).json()
+    assert specific["intent"] == "complaint_status_enquiry"
+    assert specific["track_complaint_id"] == cid2
+    assert "electrical" in specific["reply"].lower()
+
+    eta = pax_a.post("/api/chatbot", json={"conversation_id": chat_id, "message": "How long will it take?"}).json()
+    assert eta["intent"] == "resolution_time_enquiry"
+    assert eta["track_complaint_id"] == cid2
+    assert "advisory" in eta["reply"].lower() or "prototype sla" in eta["reply"].lower()
+
+    reopen_q = pax_a.post("/api/chatbot", json={"conversation_id": chat_id, "message": "Can I reopen this complaint?"}).json()
+    assert reopen_q["intent"] == "feedback_or_reopen_assistance"
+    assert cid2 in reopen_q["reply"]
+
+    # Unauthorized foreign complaint ID retrieval attempt by Passenger B
+    unauth = pax_b.post("/api/chatbot", json={"message": f"What is the status of {cid1}?"}).json()
+    assert unauth["intent"] == "complaint_status_enquiry"
+    assert "could not find complaint" in unauth["reply"].lower()
+    assert unauth["track_complaint_id"] is None
+    assert "water" not in unauth["reply"].lower()
+
+
+def test_emergency_unconscious_with_coach_and_no_dispatch_claim(chatbot_env):
+    app, _ = chatbot_env
+    client = _register_passenger(app, "pax10@example.com")
+
+    res = client.post("/api/chatbot", json={"message": "Someone is unconscious in S4"}).json()
+    assert res["intent"] == "emergency_assistance"
+    assert res["is_emergency"] is True
+    assert res["detected_severity"] == "Critical"
+    assert res["collected"]["coach_number"] == "S4"
+    assert res["missing_details"] == ["train number"]
+    lower = res["reply"].lower()
+    assert "139" in lower and "112" in lower
+    assert "cannot dispatch" in lower
+    assert lower.index("immediately") < lower.index("train")
+
+
+def test_ai_fallback_and_backend_submission_failure_preserve_draft(chatbot_env, monkeypatch):
+    app, testing_session = chatbot_env
+    client = _register_passenger(app, "pax11@example.com")
+
+    # Simulate classifier failure -> graceful rule fallback without 500 error
+    from app.services import chatbot as chatbot_svc
+
+    monkeypatch.setattr(chatbot_svc, "classify_text", lambda _text: (_ for _ in ()).throw(RuntimeError("model unavailable")))
+    res1 = client.post("/api/chatbot", json={"message": "Broken latch in B2"}).json()
+    assert res1["detected_category"] == "Other"
+    assert res1["collected"]["coach_number"] == "B2"
+    cid = res1["conversation_id"]
+
+    res2 = client.post("/api/chatbot", json={"conversation_id": cid, "message": "12951"}).json()
+    assert res2["stage"] == "await_confirmation"
+
+    # Simulate backend submission failure during confirm -> draft stays await_confirmation, 0 complaints created
+    monkeypatch.setattr(main, "_register_complaint_in_db", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("db write failed")))
+    failed_confirm = client.post("/api/chatbot", json={"conversation_id": cid, "action": "confirm"})
+    assert failed_confirm.status_code == 503
+    assert "temporarily unavailable" in failed_confirm.json()["detail"].lower()
+
+    db = testing_session()
+    assert db.query(Complaint).count() == 0
+    db.close()

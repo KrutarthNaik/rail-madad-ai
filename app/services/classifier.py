@@ -11,22 +11,22 @@ import re
 
 CATEGORY_RULES = {
     "Cleanliness": {
-        "keywords": ["dirty", "unclean", "garbage", "rubbish", "dust", "smell", "stinking", "toilet", "washroom", "bathroom", "hygiene", "mosquito", "cockroach", "rats", "cleaning", "overflowing waste"],
+        "keywords": ["dirty", "unclean", "garbage", "rubbish", "dust", "smell", "stinking", "toilet", "washroom", "bathroom", "hygiene", "mosquito", "cockroach", "rats", "cleaning", "overflowing waste", "ganda", "safai", "kachra", "badbu", "गंदा", "सफाई", "कचरा"],
         "subcategories": {"toilet": "Toilet hygiene", "washroom": "Toilet hygiene", "bathroom": "Toilet hygiene", "garbage": "Garbage disposal", "dust": "Coach cleanliness"},
         "department": "Housekeeping",
     },
     "Coach Maintenance": {
-        "keywords": ["broken seat", "damaged seat", "seat broken", "berth broken", "window broken", "door broken", "damaged door", "coach damage", "cracked", "leakage", "leaking", "roof leak", "sleeper", "berth"],
+        "keywords": ["broken seat", "damaged seat", "seat broken", "berth broken", "window broken", "door broken", "damaged door", "coach damage", "cracked", "leakage", "leaking", "roof leak", "sleeper", "berth", "toota", "darwaza", "khidki", "टूटा"],
         "subcategories": {"seat": "Seat / berth damage", "door": "Door damage", "window": "Window damage", "leak": "Water leakage"},
         "department": "Coach Maintenance",
     },
     "Electrical": {
-        "keywords": ["electric", "electrical", "light not working", "fan not working", "fan is not working", "no power", "short circuit", "spark", "wire", "wiring", "socket", "charging point", "charging socket", "ac not working", "ac is not working", "ac not cooling", "ac is not cooling", "air conditioner", "smoke"],
-        "subcategories": {"fan": "Fan issue", "light": "Lighting issue", "ac": "Air conditioning", "smoke": "Possible electrical hazard", "wire": "Wiring issue"},
+        "keywords": ["electric", "electrical", "ceiling fan", "fan", "light not working", "flickering", "bulb", "tube light", "fan not working", "fan is not working", "no power", "short circuit", "spark", "wire", "wiring", "socket", "charging point", "charging socket", "ac not working", "ac is not working", "ac not cooling", "ac is not cooling", "air conditioner", "smoke", "pankha", "bijli", "batti", "पंखा", "बिजली", "लाइट"],
+        "subcategories": {"fan": "Fan issue", "pankha": "Fan issue", "पंखा": "Fan issue", "light": "Lighting issue", "ac": "Air conditioning", "smoke": "Possible electrical hazard", "wire": "Wiring issue"},
         "department": "Electrical",
     },
     "Water Supply": {
-        "keywords": ["no water", "water supply", "water not", "water unavailable", "tap", "drinking water", "water cooler", "dry tap"],
+        "keywords": ["no water", "water supply", "water not", "water unavailable", "tap", "drinking water", "water cooler", "dry tap", "pani nahi", "paani nahi", "पानी नहीं", "नल"],
         "subcategories": {"drinking": "Drinking water", "tap": "Washroom water supply", "water": "Water availability"},
         "department": "Water / Sanitation",
     },
@@ -36,18 +36,18 @@ CATEGORY_RULES = {
         "department": "Concerned Staff Supervisor",
     },
     "Security": {
-        "keywords": ["theft", "stolen", "suspicious", "unsafe", "fight", "violence", "harassment", "fire", "smoke", "emergency", "unattended bag", "threat", "security incident", "suspicious activity", "weapon"],
-        "subcategories": {"theft": "Theft / lost property", "fire": "Fire / smoke emergency", "fight": "Violence / altercation"},
+        "keywords": ["theft", "stolen", "suspicious", "unsafe", "fight", "violence", "harassment", "fire", "smoke", "emergency", "unattended bag", "threat", "security incident", "suspicious activity", "weapon", "chori", "chor", "maarpeet", "चोरी", "aag", "आग"],
+        "subcategories": {"theft": "Theft / lost property", "chori": "Theft / lost property", "fire": "Fire / smoke emergency", "aag": "Fire / smoke emergency", "fight": "Violence / altercation"},
         "department": "Railway Security / RPF- GRP as applicable",
     },
     "Catering": {
-        "keywords": ["food", "meal", "catering", "stale", "spoiled", "overcharged", "vendor", "pantry", "water bottle", "food quality"],
+        "keywords": ["food", "meal", "catering", "stale", "spoiled", "overcharged", "vendor", "pantry", "water bottle", "food quality", "khana kharab", "basi khana", "खाना खराब"],
         "subcategories": {"stale": "Food quality", "overcharged": "Overcharging", "pantry": "Pantry service"},
         "department": "Catering",
     },
     "Medical Assistance": {
-        "keywords": ["medical", "injury", "injured", "bleeding", "sick", "ill", "doctor", "ambulance", "unconscious", "breathing", "chest pain"],
-        "subcategories": {"injur": "Injury", "doctor": "Medical assistance", "breathing": "Medical emergency"},
+        "keywords": ["medical", "injury", "injured", "bleeding", "sick", "ill", "doctor", "ambulance", "unconscious", "breathing", "chest pain", "tabiyat", "dawai", "behosh", "बेहोश", "चोट"],
+        "subcategories": {"injur": "Injury", "doctor": "Medical assistance", "breathing": "Medical emergency", "behosh": "Medical emergency", "बेहोश": "Medical emergency"},
         "department": "Medical Assistance",
     },
 }
@@ -55,7 +55,13 @@ CATEGORY_RULES = {
 CRITICAL_TERMS = [
     "fire",
     "smoke",
+    "aag",
+    "आग",
+    "dhuan",
+    "धुआं",
     "unconscious",
+    "behosh",
+    "बेहोश",
     "breathing difficulty",
     "not breathing",
     "cannot breathe",
@@ -145,10 +151,10 @@ def classify_text(text: str, vision_labels: list[str] | None = None) -> Classifi
 
     # Critical hazards must be escalated even when the category rules are uncertain.
     if severity == "Critical":
-        if any(term in urgency_text for term in ["fire", "smoke", "sparking wire", "sparks", "electrocution", "electric shock"]):
+        if any(term in urgency_text for term in ["fire", "smoke", "aag", "आग", "dhuan", "धुआं", "sparking wire", "sparks", "electrocution", "electric shock"]):
             category = "Security"
             subcategory = "Fire / smoke or electrical safety emergency"
-        elif any(term in urgency_text for term in ["unconscious", "breathing difficulty", "not breathing", "cannot breathe", "can't breathe", "chest pain", "heart attack", "serious injury", "bleeding heavily", "heavy bleeding", "severe bleeding"]):
+        elif any(term in urgency_text for term in ["unconscious", "behosh", "बेहोश", "breathing difficulty", "not breathing", "cannot breathe", "can't breathe", "chest pain", "heart attack", "serious injury", "bleeding heavily", "heavy bleeding", "severe bleeding"]):
             category = "Medical Assistance"
             subcategory = "Medical emergency"
         elif any(term in urgency_text for term in ["violence", "weapon", "assault", "bomb"]):

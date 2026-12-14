@@ -21,7 +21,7 @@ from sqlalchemy import case, or_, text
 from app.config import get_settings
 from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_chatbot_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_offline_idempotency_schema, migrate_sla_schema, migrate_verified_resolution_schema
 from app.models import AuditLog, ChatbotConversation, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, MaintenanceRecommendationAction, PassengerUser, SLAPolicy, StaffUser
-from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, JourneyLookupOut, JourneyLookupRequest, MaintenanceActionIn, MaintenanceActionOut, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
+from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, IncidentGroupSummaryOut, JourneyLookupOut, JourneyLookupRequest, MaintenanceActionIn, MaintenanceActionOut, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, authenticate_passenger_user, authenticate_staff_user, bootstrap_admin, create_session, current_identity, enforce_rate_limit, get_auth_readiness, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
 from app.services.ai_pipeline import analyse_evidence, get_ai_runtime_status
 from app.services.analytics import dashboard_metrics, sentiment_of
@@ -844,10 +844,15 @@ def _serialize_complaint_out(
             "(Medical Assistance, Security, Staff Behaviour)."
         )
     if db is not None and complaint.incident_group_id is not None:
-        out.incident_group = build_incident_group_summary(
+        group_summary = build_incident_group_summary(
             db,
             complaint.incident_group_id,
             include_complaint_ids=include_staff_group_details,
+        )
+        out.incident_group = (
+            IncidentGroupSummaryOut.model_validate(group_summary)
+            if group_summary is not None
+            else None
         )
     if db is not None and include_staff_group_details:
         out.pending_duplicate_count = db.query(ComplaintDuplicateSuggestion).filter(
@@ -1093,6 +1098,7 @@ def list_complaints(
     unassigned: bool = False,
     review_queue: str | None = Query(default=None),
     sla_overdue: bool = False,
+    reopened: bool = False,
     grouping: str | None = Query(default=None),
     paginated: bool = False,
     page: int = Query(default=1, ge=1),
@@ -1165,6 +1171,8 @@ def list_complaints(
             Complaint.sla_deadline.isnot(None),
             Complaint.sla_deadline <= now_db,
         )
+    if reopened:
+        query = query.filter(Complaint.reopen_count > 0)
     if grouping:
         if grouping == "grouped":
             query = query.filter(Complaint.incident_group_id.isnot(None))
@@ -1612,6 +1620,10 @@ def update_assignment(complaint_id: str, payload: AssignmentUpdate, request: Req
     complaint = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
     if complaint is None:
         raise HTTPException(404, "Complaint not found")
+    if complaint.status == "Closed":
+        raise HTTPException(409, "Closed complaints cannot be reassigned.")
+    if payload.department not in ROUTING_CONTACTS:
+        raise HTTPException(422, "Selected department is not a recognized routing department.")
     target = None
     if payload.assigned_to is not None:
         target = db.query(StaffUser).filter(
@@ -1624,8 +1636,27 @@ def update_assignment(complaint_id: str, payload: AssignmentUpdate, request: Req
         if target is None:
             raise HTTPException(422, "Assignee must be enabled, available staff in the selected department")
     previous_user, previous_department = complaint.assigned_to, complaint.department
+    previous_status = complaint.status
     complaint.assigned_to, complaint.department = payload.assigned_to, payload.department
     complaint.updated_at = datetime.now(timezone.utc)
+    if payload.assigned_to is not None and previous_status == "Submitted":
+        complaint.status = "Assigned"
+        db.add(ComplaintStatusHistory(
+            complaint_pk=complaint.id,
+            from_status="Submitted",
+            to_status="Assigned",
+            actor_username=actor.username,
+            note=f"Assigned to {payload.assigned_to}",
+        ))
+    elif payload.assigned_to is None and previous_status == "Assigned":
+        complaint.status = "Submitted"
+        db.add(ComplaintStatusHistory(
+            complaint_pk=complaint.id,
+            from_status="Assigned",
+            to_status="Submitted",
+            actor_username=actor.username,
+            note="Unassigned by administrator",
+        ))
     action = "reassigned" if previous_user and payload.assigned_to != previous_user else "assigned"
     db.add(ComplaintAssignmentHistory(
         complaint_pk=complaint.id, from_username=previous_user, to_username=payload.assigned_to,
@@ -1979,8 +2010,19 @@ def maintenance_recommendation_action(
 
 @app.get("/api/audit", response_model=list[AuditLogOut])
 def audit_log(request: Request, limit: int = 100, db: Session = Depends(get_db)):
-    require_roles(request, db, "admin", "staff", "viewer")
-    return db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(min(max(limit, 1), 500)).all()
+    actor = require_roles(request, db, "admin", "staff", "viewer")
+    query = db.query(AuditLog)
+    if actor.role == "staff":
+        assigned_cids = [
+            cid
+            for (cid,) in db.query(Complaint.complaint_id).filter(Complaint.assigned_to == actor.username).all()
+            if cid
+        ]
+        if assigned_cids:
+            query = query.filter(or_(AuditLog.actor == actor.username, AuditLog.complaint_id.in_(assigned_cids)))
+        else:
+            query = query.filter(AuditLog.actor == actor.username)
+    return query.order_by(AuditLog.created_at.desc()).limit(min(max(limit, 1), 500)).all()
 
 
 @app.post("/api/chatbot")

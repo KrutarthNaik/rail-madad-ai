@@ -2900,13 +2900,16 @@ td:first-child {
     width: 260px;
     transform: translateX(-100%);
     visibility: hidden;
-    transition: transform 180ms ease, visibility 180ms ease;
+    pointer-events: none;
+    transition: none;
     z-index: 50;
   }
 
   .app-layout.is-drawer-open .app-sidebar {
     transform: translateX(0);
     visibility: visible;
+    pointer-events: auto;
+    transition: transform 160ms ease;
   }
 
   .sidebar-collapse-btn {
