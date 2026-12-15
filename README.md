@@ -114,13 +114,13 @@ Vercel's Python runtime currently runs this app as a serverless Function. Use th
 
 ### Load fictional sample complaints
 
-To populate the dashboard with ten local demo cases, run this from the project folder:
+To populate the Passenger, Staff, and Admin portals with an end-to-end showcase dataset, run this from the project folder:
 
 ```powershell
 .venv\Scripts\python scripts\seed_sample_data.py
 ```
 
-The records cover cleanliness, water, catering, theft, medical assistance, coach maintenance, staff behaviour, and suggestions. They use TEST train numbers and DEMO station names, include no passenger contact details or uploaded files, and have stable IDs from `RM-DEMO-0001` through `RM-DEMO-0010`. The script is safe to rerun; it skips demo IDs already in the database. These records are fictional and should not be treated as real railway complaints.
+In addition to the baseline `RM-DEMO-0001` through `RM-DEMO-0010` cases, the seeder idempotently adds `RM-SHOW-*` showcase records without modifying existing accounts or passwords: passenger complaints across `Submitted`, `Assigned`, `In Progress`, `Under Review` (reopened), `Escalated` (critical/SLA overdue), `Resolved` (with synthetic before/after PNG evidence awaiting passenger confirmation), and `Closed` (with feedback and historical cohort resolution durations); staff work-queue assignments and pending duplicate suggestions (`INC-SHOW-202601`); and admin HITL AI corrections, low-confidence AI review items, department staff accounts, proactive maintenance recommendations, notifications, and audit logs. These records are fictional and should not be treated as real railway complaints.
 
 ### Use without an internet connection
 
