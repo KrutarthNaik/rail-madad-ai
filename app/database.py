@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import os
 
@@ -15,12 +16,53 @@ if os.getenv("VERCEL") == "1":
         database_url = "postgresql+psycopg://" + database_url.removeprefix("postgres://")
     elif database_url.startswith("postgresql://"):
         database_url = "postgresql+psycopg://" + database_url.removeprefix("postgresql://")
-    engine = create_engine(database_url, pool_size=1, max_overflow=0, pool_pre_ping=True, future=True)
+    engine = create_engine(
+        database_url,
+        pool_size=1,
+        max_overflow=0,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        future=True,
+    )
 else:
     connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
     engine = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True, future=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
 Base = declarative_base()
+
+_MIGRATION_LOCK_KEY = 72451001
+
+
+@contextmanager
+def migration_lock():
+    """Serialize cold-start DDL migrations across serverless instances on PostgreSQL."""
+    if engine.dialect.name != "postgresql":
+        yield
+        return
+    with engine.connect() as conn:
+        conn.execute(text("SELECT pg_advisory_lock(:lock_id)"), {"lock_id": _MIGRATION_LOCK_KEY})
+        try:
+            yield
+        finally:
+            try:
+                conn.execute(text("SELECT pg_advisory_unlock(:lock_id)"), {"lock_id": _MIGRATION_LOCK_KEY})
+            except Exception:
+                pass
+
+
+def _add_column_ddl(connection, table: str, column: str, definition: str) -> None:
+    if connection.dialect.name == "postgresql":
+        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}"))
+    else:
+        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+
+
+def _create_index_ddl(connection, index_name: str, table: str, column: str, *, unique: bool = False) -> None:
+    kind = "UNIQUE INDEX" if unique else "INDEX"
+    if connection.dialect.name == "postgresql":
+        connection.execute(text(f"CREATE {kind} IF NOT EXISTS {index_name} ON {table} ({column})"))
+    else:
+        connection.execute(text(f"CREATE {kind} {index_name} ON {table} ({column})"))
 
 
 def get_db():
@@ -36,17 +78,16 @@ def migrate_auth_schema() -> None:
     columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
     if "passenger_user_id" not in columns:
         with engine.begin() as connection:
-            connection.execute(text(
-                "ALTER TABLE complaints ADD COLUMN passenger_user_id INTEGER "
-                "REFERENCES passenger_users(id)"
-            ))
+            _add_column_ddl(
+                connection,
+                "complaints",
+                "passenger_user_id",
+                "INTEGER REFERENCES passenger_users(id)",
+            )
     indexes = {index["name"] for index in inspect(engine).get_indexes("complaints")}
     if "ix_complaints_passenger_user_id" not in indexes:
         with engine.begin() as connection:
-            connection.execute(text(
-                "CREATE INDEX ix_complaints_passenger_user_id "
-                "ON complaints (passenger_user_id)"
-            ))
+            _create_index_ddl(connection, "ix_complaints_passenger_user_id", "complaints", "passenger_user_id")
 
 
 def migrate_journey_schema() -> None:
@@ -54,7 +95,7 @@ def migrate_journey_schema() -> None:
     columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
     if "journey_date" not in columns:
         with engine.begin() as connection:
-            connection.execute(text("ALTER TABLE complaints ADD COLUMN journey_date DATE"))
+            _add_column_ddl(connection, "complaints", "journey_date", "DATE")
 
 
 def migrate_assignment_schema() -> None:
@@ -62,9 +103,9 @@ def migrate_assignment_schema() -> None:
     columns = {column["name"] for column in inspect(engine).get_columns("staff_users")}
     with engine.begin() as connection:
         if "department" not in columns:
-            connection.execute(text("ALTER TABLE staff_users ADD COLUMN department VARCHAR(100)"))
+            _add_column_ddl(connection, "staff_users", "department", "VARCHAR(100)")
         if "available" not in columns:
-            connection.execute(text("ALTER TABLE staff_users ADD COLUMN available BOOLEAN NOT NULL DEFAULT TRUE"))
+            _add_column_ddl(connection, "staff_users", "available", "BOOLEAN NOT NULL DEFAULT TRUE")
 
 
 def migrate_ai_prediction_schema() -> None:
@@ -78,7 +119,7 @@ def migrate_ai_prediction_schema() -> None:
     with engine.begin() as connection:
         for name, definition in additions.items():
             if name not in columns:
-                connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {name} {definition}"))
+                _add_column_ddl(connection, "complaints", name, definition)
 
 
 def migrate_hitl_correction_schema() -> None:
@@ -98,7 +139,7 @@ def migrate_hitl_correction_schema() -> None:
     with engine.begin() as connection:
         for name, definition in additions.items():
             if name not in columns:
-                connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {name} {definition}"))
+                _add_column_ddl(connection, "complaints", name, definition)
         connection.execute(text(
             "UPDATE complaints "
             "SET ai_predicted_category = category, "
@@ -124,10 +165,10 @@ def migrate_sla_schema() -> None:
     with engine.begin() as connection:
         for name, definition in additions.items():
             if name not in columns:
-                connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {name} {definition}"))
+                _add_column_ddl(connection, "complaints", name, definition)
         indexes = {index["name"] for index in inspect(connection).get_indexes("complaints")}
         if "ix_complaints_sla_deadline" not in indexes:
-            connection.execute(text("CREATE INDEX ix_complaints_sla_deadline ON complaints (sla_deadline)"))
+            _create_index_ddl(connection, "ix_complaints_sla_deadline", "complaints", "sla_deadline")
         if "created_at" in columns and "severity" in columns:
             defaults = {
                 "Critical": settings.sla_critical_minutes,
@@ -172,13 +213,10 @@ def migrate_incident_grouping_schema() -> None:
     columns = {column["name"] for column in inspect(engine).get_columns("complaints")}
     with engine.begin() as connection:
         if "incident_group_id" not in columns:
-            connection.execute(text(
-                "ALTER TABLE complaints ADD COLUMN incident_group_id INTEGER "
-                "REFERENCES incident_groups(id)"
-            ))
+            _add_column_ddl(connection, "complaints", "incident_group_id", "INTEGER REFERENCES incident_groups(id)")
         indexes = {index["name"] for index in inspect(connection).get_indexes("complaints")}
         if "ix_complaints_incident_group_id" not in indexes:
-            connection.execute(text("CREATE INDEX ix_complaints_incident_group_id ON complaints (incident_group_id)"))
+            _create_index_ddl(connection, "ix_complaints_incident_group_id", "complaints", "incident_group_id")
 
 
 def migrate_verified_resolution_schema() -> None:
@@ -189,26 +227,27 @@ def migrate_verified_resolution_schema() -> None:
     inspector = inspect(engine)
     complaint_columns = {column["name"] for column in inspector.get_columns("complaints")}
     attachment_columns = {column["name"] for column in inspector.get_columns("complaint_attachments")}
+    timestamp_type = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
     with engine.begin() as connection:
         for col_name, ddl in (
             ("resolution_note", "TEXT"),
             ("resolved_by", "VARCHAR(120)"),
-            ("resolved_at", "TIMESTAMP"),
+            ("resolved_at", timestamp_type),
             ("resolution_cycle", "INTEGER NOT NULL DEFAULT 0"),
             ("passenger_confirmation_status", "VARCHAR(30)"),
-            ("passenger_confirmed_at", "TIMESTAMP"),
+            ("passenger_confirmed_at", timestamp_type),
             ("passenger_rejection_reason", "VARCHAR(500)"),
             ("reopen_count", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col_name not in complaint_columns:
-                connection.execute(text(f"ALTER TABLE complaints ADD COLUMN {col_name} {ddl}"))
+                _add_column_ddl(connection, "complaints", col_name, ddl)
         for col_name, ddl in (
             ("attachment_kind", "VARCHAR(30) NOT NULL DEFAULT 'complaint'"),
             ("uploaded_by", "VARCHAR(120)"),
             ("resolution_cycle", "INTEGER"),
         ):
             if col_name not in attachment_columns:
-                connection.execute(text(f"ALTER TABLE complaint_attachments ADD COLUMN {col_name} {ddl}"))
+                _add_column_ddl(connection, "complaint_attachments", col_name, ddl)
 
 
 def migrate_maintenance_schema() -> None:
@@ -224,10 +263,10 @@ def migrate_offline_idempotency_schema() -> None:
     complaint_columns = {column["name"] for column in inspector.get_columns("complaints")}
     with engine.begin() as connection:
         if "idempotency_key" not in complaint_columns:
-            connection.execute(text("ALTER TABLE complaints ADD COLUMN idempotency_key VARCHAR(80)"))
+            _add_column_ddl(connection, "complaints", "idempotency_key", "VARCHAR(80)")
         indexes = {index["name"] for index in inspect(connection).get_indexes("complaints")}
         if "ux_complaints_idempotency_key" not in indexes and "ix_complaints_idempotency_key" not in indexes:
-            connection.execute(text("CREATE UNIQUE INDEX ux_complaints_idempotency_key ON complaints (idempotency_key)"))
+            _create_index_ddl(connection, "ux_complaints_idempotency_key", "complaints", "idempotency_key", unique=True)
 
 
 def migrate_chatbot_schema() -> None:
@@ -243,4 +282,4 @@ def migrate_chatbot_schema() -> None:
             ("recent_messages_json", "TEXT NOT NULL DEFAULT '[]'"),
         ):
             if col_name not in columns:
-                connection.execute(text(f"ALTER TABLE chatbot_conversations ADD COLUMN {col_name} {ddl}"))
+                _add_column_ddl(connection, "chatbot_conversations", col_name, ddl)

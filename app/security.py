@@ -11,7 +11,7 @@ import time
 from fastapi import HTTPException, Request
 import jwt
 from sqlalchemy import func, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -47,9 +47,19 @@ def is_placeholder_password(password: str | None) -> bool:
     return False
 
 
+def _client_ip(request: Request) -> str:
+    if get_settings().vercel_deployment:
+        forwarded = request.headers.get("x-vercel-forwarded-for") or request.headers.get("x-forwarded-for") or ""
+        if forwarded:
+            first_ip = forwarded.split(",", 1)[0].strip()
+            if first_ip:
+                return first_ip
+    return request.client.host if request.client else "unknown"
+
+
 def enforce_rate_limit(request: Request, action: str, limit: int, window_seconds: int = 60) -> None:
     """Best-effort per-process limit; enforce stricter limits at the edge for public deployments."""
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     key = f"{action}:{client_ip}"
     now = time.monotonic()
     with _rate_limit_lock:
@@ -138,7 +148,10 @@ def bootstrap_admin(db: Session) -> None:
                 enabled=True,
             )
         )
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
 
 
 def authenticate_staff_user(db: Session, username: str, password: str) -> tuple[StaffUser | None, str]:

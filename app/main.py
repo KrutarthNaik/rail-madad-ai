@@ -6,6 +6,7 @@ import io
 import logging
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 from uuid import uuid4
 import json
 from typing import Any
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import case, or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_chatbot_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_offline_idempotency_schema, migrate_sla_schema, migrate_verified_resolution_schema
+from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_chatbot_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_offline_idempotency_schema, migrate_sla_schema, migrate_verified_resolution_schema, migration_lock
 from app.models import AuditLog, ChatbotConversation, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, MaintenanceRecommendationAction, PassengerUser, SLAPolicy, StaffUser
 from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, IncidentGroupSummaryOut, JourneyLookupOut, JourneyLookupRequest, MaintenanceActionIn, MaintenanceActionOut, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, authenticate_passenger_user, authenticate_staff_user, bootstrap_admin, create_session, current_identity, enforce_rate_limit, get_auth_readiness, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
@@ -50,6 +51,7 @@ from app.services.uploads import (
     ALLOWED_EXTENSIONS,
     MAX_ATTACHMENTS,
     build_content_disposition,
+    cleanup_private_blobs,
     fetch_private_blob,
     iter_file_range,
     parse_range_header,
@@ -84,31 +86,35 @@ SENSITIVE_NO_PHOTO_CATEGORIES = {"Medical Assistance", "Security", "Staff Behavi
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    migrate_auth_schema()
-    migrate_journey_schema()
-    migrate_assignment_schema()
-    migrate_ai_prediction_schema()
-    migrate_hitl_correction_schema()
-    migrate_sla_schema()
-    migrate_incident_grouping_schema()
-    migrate_verified_resolution_schema()
-    migrate_maintenance_schema()
-    migrate_offline_idempotency_schema()
-    migrate_chatbot_schema()
+    with migration_lock():
+        Base.metadata.create_all(bind=engine)
+        migrate_auth_schema()
+        migrate_journey_schema()
+        migrate_assignment_schema()
+        migrate_ai_prediction_schema()
+        migrate_hitl_correction_schema()
+        migrate_sla_schema()
+        migrate_incident_grouping_schema()
+        migrate_verified_resolution_schema()
+        migrate_maintenance_schema()
+        migrate_offline_idempotency_schema()
+        migrate_chatbot_schema()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     from app.database import SessionLocal
     db = SessionLocal()
     try:
         bootstrap_admin(db)
-        history_complaint_ids = {row[0] for row in db.query(ComplaintStatusHistory.complaint_pk).distinct().all()}
-        for existing in db.query(Complaint).all():
-            if existing.id not in history_complaint_ids:
-                db.add(ComplaintStatusHistory(
-                    complaint_pk=existing.id, from_status=None, to_status=existing.status,
-                    actor_username="system", note="Current status snapshot; earlier history unavailable.",
-                    created_at=existing.created_at,
-                ))
+        missing_history = (
+            db.query(Complaint)
+            .filter(~Complaint.id.in_(db.query(ComplaintStatusHistory.complaint_pk)))
+            .all()
+        )
+        for existing in missing_history:
+            db.add(ComplaintStatusHistory(
+                complaint_pk=existing.id, from_status=None, to_status=existing.status,
+                actor_username="system", note="Current status snapshot; earlier history unavailable.",
+                created_at=existing.created_at,
+            ))
         db.commit()
         if settings.app_env == "production":
             validate_production_settings(db)
@@ -151,8 +157,10 @@ def validate_production_settings(db: Session) -> None:
         problems.append("VERCEL_URL or an explicit ALLOWED_HOSTS value is required for host validation")
     if db.query(StaffUser).filter(StaffUser.role == "admin", StaffUser.enabled.is_(True)).count() == 0:
         problems.append("An enabled admin account is required; configure STAFF_USERNAME and STAFF_PASSWORD for initial setup")
-    if settings.vercel_deployment and not settings.blob_store_id:
-        problems.append("BLOB_STORE_ID is required for persistent media uploads on Vercel")
+    if settings.vercel_deployment and settings.database_url.startswith("sqlite"):
+        problems.append("Persistent PostgreSQL DATABASE_URL is required on Vercel deployments")
+    if settings.vercel_deployment and not settings.blob_configured:
+        problems.append("Private Vercel Blob storage (BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN) is required on Vercel")
     if settings.vercel_deployment and settings.max_upload_mb > 4:
         problems.append("MAX_UPLOAD_MB must be 4 or lower on Vercel due to its function request body limit")
     if problems:
@@ -161,6 +169,17 @@ def validate_production_settings(db: Session) -> None:
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and request.cookies.get(SESSION_COOKIE)
+        and request.url.path != "/api/cron/sla"
+    ):
+        origin_header = (request.headers.get("origin") or "").strip()
+        if origin_header:
+            origin_netloc = urlsplit(origin_header).netloc.lower()
+            host_header = request.headers.get("host", "").split(",", 1)[0].strip().lower()
+            if not origin_netloc or not host_header or origin_netloc != host_header:
+                return JSONResponse({"detail": "Cross-site state-changing request rejected."}, status_code=403)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -182,12 +201,21 @@ def home():
 @app.get("/service-worker.js", include_in_schema=False)
 def service_worker():
     # Serve from the site root so the worker can cache the app shell.
-    return FileResponse(Path(__file__).parent / "static" / "service-worker.js", media_type="application/javascript", headers={"Service-Worker-Allowed": "/"})
+    return FileResponse(
+        Path(__file__).parent / "static" / "service-worker.js",
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/api/health")
-def health(db: Session = Depends(get_db)):
-    db.execute(text("SELECT 1"))
+def health(response: Response, db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        auth_logger.error("Health check database failure: %s", exc.__class__.__name__)
+        response.status_code = 503
+        return {"status": "degraded", "database": "unavailable", "app": settings.app_name, "mode": settings.app_env}
     return {"status": "ok", "database": "ok", "app": settings.app_name, "mode": settings.app_env, "max_upload_mb": settings.max_upload_mb}
 
 
@@ -697,7 +725,7 @@ async def create_complaint(
         })
         total_bytes += len(content)
 
-    if settings.vercel_deployment and validated_uploads and not settings.blob_store_id:
+    if settings.vercel_deployment and validated_uploads and not settings.blob_configured:
         raise HTTPException(503, "Persistent media storage is not configured for this deployment")
 
     saved_paths: list[Path] = []
@@ -731,9 +759,9 @@ async def create_complaint(
     complaint_id = "RM-" + datetime.now(timezone.utc).strftime("%Y%m%d") + "-" + uuid4().hex[:16].upper()
     stored_paths: list[str] = [str(path) for path in saved_paths]
     if settings.vercel_deployment and validated_uploads:
+        stored_paths = []
         try:
             from vercel import blob
-            stored_paths = []
             for path, item in zip(saved_paths, validated_uploads):
                 blob_result = await blob.put_blob(
                     f"complaints/{complaint_id}/{uuid4().hex}{path.suffix}",
@@ -743,28 +771,36 @@ async def create_complaint(
                 )
                 stored_paths.append("vercel-blob:" + blob_result.pathname)
         except Exception as exc:
+            await cleanup_private_blobs(stored_paths)
             raise HTTPException(502, f"Private media storage failed ({type(exc).__name__}). Complaint was not saved.") from exc
 
-    complaint, replayed, now = _register_complaint_in_db(
-        db,
-        passenger,
-        clean_description=clean_description,
-        result=result,
-        passenger_name=passenger_name,
-        passenger_contact=passenger_contact,
-        train_number=train_number,
-        train_name=train_name,
-        coach_number=coach_number,
-        seat_number=seat_number,
-        parsed_journey_date=parsed_journey_date,
-        journey_from=journey_from,
-        journey_to=journey_to,
-        clean_key=clean_key,
-        complaint_id=complaint_id,
-        validated_uploads=validated_uploads,
-        stored_paths=stored_paths,
-        saved_paths=saved_paths,
-    )
+    try:
+        complaint, replayed, now = _register_complaint_in_db(
+            db,
+            passenger,
+            clean_description=clean_description,
+            result=result,
+            passenger_name=passenger_name,
+            passenger_contact=passenger_contact,
+            train_number=train_number,
+            train_name=train_name,
+            coach_number=coach_number,
+            seat_number=seat_number,
+            parsed_journey_date=parsed_journey_date,
+            journey_from=journey_from,
+            journey_to=journey_to,
+            clean_key=clean_key,
+            complaint_id=complaint_id,
+            validated_uploads=validated_uploads,
+            stored_paths=stored_paths,
+            saved_paths=saved_paths,
+        )
+    except Exception:
+        if settings.vercel_deployment:
+            await cleanup_private_blobs(stored_paths)
+        raise
+    if replayed and settings.vercel_deployment:
+        await cleanup_private_blobs(stored_paths)
     if replayed:
         response.headers["X-Idempotency-Replayed"] = "true"
         return _serialize_complaint_out(complaint, db=db, include_staff_group_details=False)
@@ -914,7 +950,7 @@ async def _save_staff_resolution_uploads(
         return []
     if len(uploads) > MAX_ATTACHMENTS:
         raise HTTPException(400, f"Choose no more than {MAX_ATTACHMENTS} resolution attachments.")
-    if settings.vercel_deployment and not settings.blob_store_id:
+    if settings.vercel_deployment and not settings.blob_configured:
         raise HTTPException(503, "Persistent media storage is not configured for this deployment")
 
     max_total_bytes = settings.max_upload_mb * 1024 * 1024
@@ -956,6 +992,7 @@ async def _save_staff_resolution_uploads(
                     "storage_path": "vercel-blob:" + blob_result.pathname,
                 })
         except Exception as exc:
+            await cleanup_private_blobs([entry["storage_path"] for entry in saved])
             raise HTTPException(502, f"Private media storage failed ({type(exc).__name__}). Resolution was not saved.") from exc
         return saved
 
@@ -1241,7 +1278,11 @@ async def get_complaint_attachment(
 
     if storage_path.startswith("vercel-blob:"):
         pathname = validate_blob_pathname(storage_path, complaint.complaint_id)
-        content = await fetch_private_blob(pathname, settings.blob_store_id)
+        content = await fetch_private_blob(
+            pathname,
+            settings.blob_store_id,
+            blob_token=settings.blob_read_write_token,
+        )
         _, content_type = validate_stored_bytes(filename, content)
         total_size = len(content)
         byte_range = parse_range_header(range_header, total_size)
@@ -1327,16 +1368,25 @@ async def resolve_complaint(
         raise HTTPException(404, "Complaint not found")
     clean_note = _validate_resolution_transition(complaint, actor, resolution_note)
     saved_attachments = await _save_staff_resolution_uploads(complaint, files)
-    _apply_verified_resolution(
-        db,
-        complaint,
-        actor.username,
-        clean_note,
-        human_reviewed=True,
-        propagate_to_incident=propagate_to_incident,
-        saved_attachments=saved_attachments,
-    )
-    db.commit()
+    try:
+        _apply_verified_resolution(
+            db,
+            complaint,
+            actor.username,
+            clean_note,
+            human_reviewed=True,
+            propagate_to_incident=propagate_to_incident,
+            saved_attachments=saved_attachments,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        if settings.vercel_deployment:
+            await cleanup_private_blobs([entry["storage_path"] for entry in saved_attachments])
+        else:
+            for entry in saved_attachments:
+                Path(entry["storage_path"]).unlink(missing_ok=True)
+        raise
     invalidate_estimation_cache()
     db.refresh(complaint)
     return _serialize_complaint_out(complaint, db=db, include_staff_group_details=True)

@@ -3271,7 +3271,7 @@ function startNotificationPolling() {
   notificationTimer = setInterval(() => {
     if (document.hidden || !navigator.onLine) return;
     refreshNotifications();
-  }, 15000);
+  }, 30000);
   if (!visibilityPollBound) {
     visibilityPollBound = true;
     document.addEventListener('visibilitychange', () => {

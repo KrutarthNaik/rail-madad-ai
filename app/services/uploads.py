@@ -1,11 +1,14 @@
 """Lightweight upload validation, storage resolution, and media range helpers."""
 from io import BytesIO
+import logging
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import quote
 
 from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
+
+_upload_logger = logging.getLogger("rail_madad.uploads")
 
 
 ALLOWED_EXTENSIONS = {
@@ -167,9 +170,9 @@ def validate_blob_pathname(storage_path: str, complaint_id: str) -> str:
     return pathname
 
 
-async def fetch_private_blob(pathname: str, blob_store_id: str) -> bytes:
+async def fetch_private_blob(pathname: str, blob_store_id: str, *, blob_token: str = "") -> bytes:
     """Retrieve attachment bytes from configured private Vercel Blob storage."""
-    if not blob_store_id:
+    if not (blob_store_id or blob_token):
         raise HTTPException(503, "Private cloud storage is not configured for this deployment.")
     try:
         from vercel import blob
@@ -184,6 +187,25 @@ async def fetch_private_blob(pathname: str, blob_store_id: str) -> bytes:
     if result is None or getattr(result, "body", None) is None:
         raise HTTPException(404, "Attachment file is unavailable or missing.")
     return bytes(result.body)
+
+
+async def cleanup_private_blobs(storage_paths: list[str]) -> None:
+    """Best-effort deletion of orphaned Vercel Blob objects after failed uploads or DB errors."""
+    targets = [p.removeprefix("vercel-blob:") for p in storage_paths if p and p.startswith("vercel-blob:")]
+    if not targets:
+        return
+    try:
+        from vercel import blob
+    except ImportError:
+        return
+    delete_fn = getattr(blob, "delete_blob", None)
+    if delete_fn is None:
+        return
+    for pathname in targets:
+        try:
+            await delete_fn(pathname)
+        except Exception as exc:
+            _upload_logger.warning("Orphaned Blob cleanup failed: %s", exc.__class__.__name__)
 
 
 def parse_range_header(range_header: str | None, total_size: int) -> tuple[int, int] | None:

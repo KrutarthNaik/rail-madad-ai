@@ -20,6 +20,15 @@ def normalize_database_url(raw_url: str | None) -> str:
     return cleaned
 
 
+def _normalize_host(raw: str | None) -> str:
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if "://" in value:
+        value = value.split("://", 1)[1]
+    return value.split("/", 1)[0].strip().lower()
+
+
 def _read_env_value(env_path: Path, key: str) -> str:
     if not env_path.exists():
         return ""
@@ -103,20 +112,26 @@ class Settings:
             "SESSION_COOKIE_SECURE",
             "true" if (self.vercel_deployment or self.app_env == "production") else "false",
         ).lower() == "true"
-        self.allowed_hosts: list[str] = [
-            host.strip()
-            for host in os.getenv(
-                "ALLOWED_HOSTS",
-                ",".join(filter(None, [os.getenv("VERCEL_URL", ""), os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "")]))
-                or "localhost,127.0.0.1",
-            ).split(",")
-            if host.strip()
-        ]
+        raw_allowed = os.getenv("ALLOWED_HOSTS", "")
+        parsed_hosts: list[str] = []
+        for candidate in raw_allowed.split(","):
+            norm = _normalize_host(candidate)
+            if norm and norm not in parsed_hosts:
+                parsed_hosts.append(norm)
+        if self.vercel_deployment:
+            for vercel_var in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+                norm = _normalize_host(os.getenv(vercel_var, ""))
+                if norm and norm not in parsed_hosts:
+                    parsed_hosts.append(norm)
+        elif not parsed_hosts:
+            parsed_hosts = ["localhost", "127.0.0.1"]
+        self.allowed_hosts: list[str] = parsed_hosts
         self.enable_hsts: bool = os.getenv(
             "ENABLE_HSTS",
             "true" if (self.vercel_deployment or self.app_env == "production") else "false",
         ).lower() == "true"
-        self.blob_store_id: str = os.getenv("BLOB_STORE_ID", "")
+        self.blob_store_id: str = os.getenv("BLOB_STORE_ID", "").strip()
+        self.blob_read_write_token: str = os.getenv("BLOB_READ_WRITE_TOKEN", "").strip()
         self.journey_provider: str = os.getenv("JOURNEY_PROVIDER", "disabled").strip().lower()
         self.sla_critical_minutes: int = int(os.getenv("SLA_CRITICAL_MINUTES", "15"))
         self.sla_high_minutes: int = int(os.getenv("SLA_HIGH_MINUTES", "60"))
@@ -132,6 +147,11 @@ class Settings:
         self.maintenance_window_days: int = int(os.getenv("MAINTENANCE_WINDOW_DAYS", "30"))
         self.maintenance_min_incidents: int = int(os.getenv("MAINTENANCE_MIN_INCIDENTS", "2"))
         self.maintenance_coach_flag_incidents: int = int(os.getenv("MAINTENANCE_COACH_FLAG_INCIDENTS", "3"))
+
+    @property
+    def blob_configured(self) -> bool:
+        """Return True when private Vercel Blob storage credentials or store bindings exist."""
+        return bool(self.blob_store_id or self.blob_read_write_token)
 
 
 @lru_cache
