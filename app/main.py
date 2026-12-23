@@ -20,7 +20,30 @@ from sqlalchemy.orm import Session
 from sqlalchemy import case, or_, text
 
 from app.config import get_settings
-from app.database import Base, engine, get_db, migrate_ai_prediction_schema, migrate_assignment_schema, migrate_auth_schema, migrate_chatbot_schema, migrate_hitl_correction_schema, migrate_incident_grouping_schema, migrate_journey_schema, migrate_maintenance_schema, migrate_offline_idempotency_schema, migrate_sla_schema, migrate_verified_resolution_schema, migration_lock
+from app.database import (
+    Base,
+    SessionLocal,
+    apply_statement_timeout,
+    backfill_missing_status_history,
+    create_migration_engine,
+    database_config_error,
+    engine,
+    get_db,
+    migrate_ai_prediction_schema,
+    migrate_assignment_schema,
+    migrate_auth_schema,
+    migrate_chatbot_schema,
+    migrate_hitl_correction_schema,
+    migrate_incident_grouping_schema,
+    migrate_journey_schema,
+    migrate_maintenance_schema,
+    migrate_offline_idempotency_schema,
+    migrate_sla_schema,
+    migrate_verified_resolution_schema,
+    migration_lock,
+    run_schema_migrations,
+    schema_is_current,
+)
 from app.models import AuditLog, ChatbotConversation, Complaint, ComplaintAICorrection, ComplaintAssignmentHistory, ComplaintAttachment, ComplaintDuplicateSuggestion, ComplaintResolutionRecord, ComplaintStatusHistory, IncidentGroup, InAppNotification, MaintenanceRecommendationAction, PassengerUser, SLAPolicy, StaffUser
 from app.schemas import AICorrectionIn, AssignmentUpdate, AuditLogOut, ChatRequest, ComplaintAICorrectionOut, ComplaintAnalysisOut, ComplaintAttachmentOut, ComplaintOut, ComplaintResolutionOut, ComplaintStatusHistoryOut, ComplaintTrackingOut, FeedbackIn, InAppNotificationOut, IncidentGroupSummaryOut, JourneyLookupOut, JourneyLookupRequest, MaintenanceActionIn, MaintenanceActionOut, PassengerLogin, PassengerRegister, PassengerReopenIn, ResolutionConfirmationIn, ResolutionEstimateOut, SLAPolicyOut, SLAPolicyUpdate, StaffLogin, StaffUserCreate, StaffUserOut, StaffUserUpdate, StatusUpdate
 from app.security import SESSION_COOKIE, SESSION_SECONDS, authenticate_passenger_user, authenticate_staff_user, bootstrap_admin, create_session, current_identity, enforce_rate_limit, get_auth_readiness, hash_password, require_passenger, require_roles, staff_auth_configured, verify_login, verify_passenger_login
@@ -86,46 +109,71 @@ SENSITIVE_NO_PHOTO_CATEGORIES = {"Medical Assistance", "Security", "Staff Behavi
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    with migration_lock():
-        Base.metadata.create_all(bind=engine)
-        migrate_auth_schema()
-        migrate_journey_schema()
-        migrate_assignment_schema()
-        migrate_ai_prediction_schema()
-        migrate_hitl_correction_schema()
-        migrate_sla_schema()
-        migrate_incident_grouping_schema()
-        migrate_verified_resolution_schema()
-        migrate_maintenance_schema()
-        migrate_offline_idempotency_schema()
-        migrate_chatbot_schema()
-    settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    from app.database import SessionLocal
-    db = SessionLocal()
     try:
-        bootstrap_admin(db)
-        missing_history = (
-            db.query(Complaint)
-            .filter(~Complaint.id.in_(db.query(ComplaintStatusHistory.complaint_pk)))
-            .all()
+        settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        auth_logger.warning("Could not create upload directory at startup: %s", exc.__class__.__name__)
+
+    if engine is None or SessionLocal is None:
+        issues = collect_production_config_problems(None)
+        app.state.startup_issues = issues
+        auth_logger.error(
+            "Startup running in degraded unconfigured mode: %s",
+            database_config_error or "; ".join(issues),
         )
-        for existing in missing_history:
-            db.add(ComplaintStatusHistory(
-                complaint_pk=existing.id, from_status=None, to_status=existing.status,
-                actor_username="system", note="Current status snapshot; earlier history unavailable.",
-                created_at=existing.created_at,
-            ))
-        db.commit()
-        if settings.app_env == "production":
-            validate_production_settings(db)
+        yield
+        return
+
+    try:
+        schema_current = schema_is_current(engine)
+        should_migrate = settings.run_migrations_on_startup == "true" or (
+            settings.run_migrations_on_startup != "false" and not schema_current
+        )
+        if should_migrate:
+            mig_engine, should_dispose = create_migration_engine()
+            try:
+                run_schema_migrations(mig_engine)
+            finally:
+                if should_dispose:
+                    mig_engine.dispose()
+        elif not schema_current:
+            auth_logger.warning(
+                "Database schema requires migration, but RUN_MIGRATIONS_ON_STARTUP=false. "
+                "Run `python scripts/migrate_db.py` before serving traffic."
+            )
+
+        db = SessionLocal()
+        try:
+            if should_migrate:
+                backfill_missing_status_history(db)
+            if settings.staff_username and settings.staff_password:
+                bootstrap_admin(db)
+            if settings.vercel_deployment:
+                issues = collect_production_config_problems(db) if schema_current or should_migrate else [
+                    "Database schema migrations are pending; run scripts/migrate_db.py"
+                ]
+                app.state.startup_issues = issues
+                if issues:
+                    auth_logger.error("Unsafe Vercel configuration: %s", "; ".join(issues))
+            elif settings.app_env == "production":
+                app.state.startup_issues = []
+                validate_production_settings(db)
+            else:
+                app.state.startup_issues = []
+                if schema_current or should_migrate:
+                    readiness = get_auth_readiness(db)
+                    if not readiness["admin_configured"]:
+                        auth_logger.warning(
+                            "No enabled administrator account is configured yet. Run scripts/manage_admin.py bootstrap for local setup."
+                        )
+        finally:
+            db.close()
+    except SQLAlchemyError as exc:
+        if settings.vercel_deployment:
+            app.state.startup_issues = [f"Database startup check failed ({exc.__class__.__name__})"]
+            auth_logger.error("Vercel database startup check failed: %s", exc.__class__.__name__)
         else:
-            readiness = get_auth_readiness(db)
-            if not readiness["admin_configured"]:
-                auth_logger.warning(
-                    "No enabled administrator account is configured yet. Run scripts/manage_admin.py bootstrap for local setup."
-                )
-    finally:
-        db.close()
+            raise
     yield
 
 
@@ -143,7 +191,7 @@ if settings.app_env == "production":
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 
-def validate_production_settings(db: Session) -> None:
+def collect_production_config_problems(db: Session | None) -> list[str]:
     problems = []
     if len(settings.session_secret) < 32:
         problems.append("SESSION_SECRET must contain at least 32 characters")
@@ -155,7 +203,9 @@ def validate_production_settings(db: Session) -> None:
         problems.append("ALLOWED_HOSTS must list the exact public hostnames")
     if settings.vercel_deployment and not any(host not in {"localhost", "127.0.0.1"} for host in settings.allowed_hosts):
         problems.append("VERCEL_URL or an explicit ALLOWED_HOSTS value is required for host validation")
-    if db.query(StaffUser).filter(StaffUser.role == "admin", StaffUser.enabled.is_(True)).count() == 0:
+    if db is None:
+        problems.append(database_config_error or "DATABASE_URL is not configured")
+    elif db.query(StaffUser).filter(StaffUser.role == "admin", StaffUser.enabled.is_(True)).count() == 0:
         problems.append("An enabled admin account is required; configure STAFF_USERNAME and STAFF_PASSWORD for initial setup")
     if settings.vercel_deployment and settings.database_url.startswith("sqlite"):
         problems.append("Persistent PostgreSQL DATABASE_URL is required on Vercel deployments")
@@ -163,6 +213,11 @@ def validate_production_settings(db: Session) -> None:
         problems.append("Private Vercel Blob storage (BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN) is required on Vercel")
     if settings.vercel_deployment and settings.max_upload_mb > 4:
         problems.append("MAX_UPLOAD_MB must be 4 or lower on Vercel due to its function request body limit")
+    return problems
+
+
+def validate_production_settings(db: Session) -> None:
+    problems = collect_production_config_problems(db)
     if problems:
         raise RuntimeError("Unsafe production configuration: " + "; ".join(problems))
 
@@ -198,6 +253,11 @@ def home():
     return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
+
+
 @app.get("/service-worker.js", include_in_schema=False)
 def service_worker():
     # Serve from the site root so the worker can cache the app shell.
@@ -208,19 +268,73 @@ def service_worker():
     )
 
 
-@app.get("/api/health")
-def health(response: Response, db: Session = Depends(get_db)):
+def _get_optional_db():
+    override = app.dependency_overrides.get(get_db)
+    if override is not None:
+        gen = override()
+        try:
+            yield next(gen)
+        finally:
+            gen.close()
+        return
+    if SessionLocal is None:
+        yield None
+        return
+    db = SessionLocal()
     try:
+        yield db
+    finally:
+        db.close()
+
+
+@app.get("/api/health")
+def health(response: Response, db: Session | None = Depends(_get_optional_db)):
+    if db is None:
+        response.status_code = 503
+        missing = []
+        if database_config_error or settings.database_url.startswith("sqlite"):
+            missing.append("DATABASE_URL")
+        if len(settings.session_secret) < 32:
+            missing.append("SESSION_SECRET")
+        if settings.vercel_deployment and not settings.blob_configured:
+            missing.append("BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN")
+        return {
+            "status": "degraded",
+            "database": "unconfigured",
+            "app": settings.app_name,
+            "mode": settings.app_env,
+            "missing_configuration": missing,
+        }
+    try:
+        apply_statement_timeout(db, 5000)
         db.execute(text("SELECT 1"))
+        config_ready = len(collect_production_config_problems(db)) == 0
     except SQLAlchemyError as exc:
         auth_logger.error("Health check database failure: %s", exc.__class__.__name__)
         response.status_code = 503
         return {"status": "degraded", "database": "unavailable", "app": settings.app_name, "mode": settings.app_env}
-    return {"status": "ok", "database": "ok", "app": settings.app_name, "mode": settings.app_env, "max_upload_mb": settings.max_upload_mb}
+    return {
+        "status": "ok",
+        "database": "ok",
+        "app": settings.app_name,
+        "mode": settings.app_env,
+        "max_upload_mb": settings.max_upload_mb,
+        "configuration_ready": config_ready,
+    }
 
 
 @app.get("/api/auth/status")
-def auth_status(response: Response, db: Session = Depends(get_db)):
+def auth_status(response: Response, db: Session | None = Depends(_get_optional_db)):
+    if db is None:
+        response.status_code = 503
+        return {
+            "status": "unavailable",
+            "database": "unavailable",
+            "auth_configured": False,
+            "staff_auth_configured": False,
+            "admin_configured": False,
+            "detail": "Authentication service is temporarily unavailable.",
+        }
     readiness = get_auth_readiness(db)
     if not readiness["database_ok"]:
         response.status_code = 503
@@ -729,6 +843,8 @@ async def create_complaint(
         raise HTTPException(503, "Persistent media storage is not configured for this deployment")
 
     saved_paths: list[Path] = []
+    if validated_uploads:
+        settings.upload_dir.mkdir(parents=True, exist_ok=True)
     for item in validated_uploads:
         safe_name = f"{uuid4().hex}{Path(item['filename']).suffix.lower()}"
         saved_paths.append(settings.upload_dir / safe_name)

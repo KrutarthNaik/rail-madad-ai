@@ -3,6 +3,7 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import tempfile
 
 from dotenv import load_dotenv
 
@@ -86,10 +87,27 @@ class Settings:
             ensure_local_session_secret(target_env)
 
         self.app_name: str = os.getenv("APP_NAME", "Rail Madad AI Complaint Management")
-        self.database_url: str = normalize_database_url(os.getenv("DATABASE_URL"))
-        raw_upload_dir = os.getenv("UPLOAD_DIR", "/tmp/rail-madad-uploads" if self.vercel_deployment else "").strip()
-        if not raw_upload_dir or raw_upload_dir == "./uploads":
-            self.upload_dir: Path = (PROJECT_ROOT / "uploads").resolve()
+        raw_db_url = os.getenv("DATABASE_URL", "")
+        if self.vercel_deployment and not raw_db_url.strip():
+            raw_db_url = os.getenv("POSTGRES_URL", "")
+        self.database_url: str = normalize_database_url(raw_db_url)
+        raw_direct_url = (
+            os.getenv("DIRECT_DATABASE_URL", "").strip()
+            or os.getenv("DATABASE_URL_UNPOOLED", "").strip()
+            or os.getenv("POSTGRES_URL_NON_POOLING", "").strip()
+        )
+        self.direct_database_url: str = raw_direct_url
+        raw_run_mig = os.getenv("RUN_MIGRATIONS_ON_STARTUP", "auto").strip().lower()
+        self.run_migrations_on_startup: str = raw_run_mig if raw_run_mig in {"auto", "true", "false"} else "auto"
+        self.db_connect_timeout: int = max(1, int(os.getenv("DB_CONNECT_TIMEOUT", "10")))
+        self.db_pool_timeout: int = max(1, int(os.getenv("DB_POOL_TIMEOUT", "10")))
+        self.db_statement_timeout_ms: int = max(1000, int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "15000")))
+        self.db_lock_timeout_ms: int = max(1000, int(os.getenv("DB_LOCK_TIMEOUT_MS", "10000")))
+        raw_upload_dir = os.getenv("UPLOAD_DIR", "").strip()
+        if self.vercel_deployment and (not raw_upload_dir or raw_upload_dir == "./uploads"):
+            self.upload_dir: Path = (Path(tempfile.gettempdir()) / "rail-madad-uploads").resolve()
+        elif not raw_upload_dir or raw_upload_dir == "./uploads":
+            self.upload_dir = (PROJECT_ROOT / "uploads").resolve()
         else:
             self.upload_dir = Path(raw_upload_dir).resolve()
 
@@ -156,6 +174,4 @@ class Settings:
 
 @lru_cache
 def get_settings() -> Settings:
-    settings = Settings()
-    settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    return settings
+    return Settings()

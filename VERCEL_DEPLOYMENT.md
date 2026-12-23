@@ -31,9 +31,15 @@
 Vercel Serverless Functions have no durable local SQLite storage; SQLite is explicitly blocked when `VERCEL=1`.
 
 1. In your Vercel project, go to **Storage → Marketplace Database → Neon (Serverless Postgres)** (or connect an external TLS-enabled PostgreSQL database).
-2. Use the **pooled** connection string with TLS (`?sslmode=require`) as `DATABASE_URL` (e.g., `postgresql://user:pass@ep-pooler.region.aws.neon.tech/neondb?sslmode=require`).
+2. Use the **pooled** connection string with TLS (`?sslmode=require`) as `DATABASE_URL` (or Vercel Marketplace's `POSTGRES_URL`; e.g., `postgresql://user:pass@ep-pooler.region.aws.neon.tech/neondb?sslmode=require`).
 3. Use a **separate** Neon branch/database for Preview deployments so Preview testing cannot alter Production complaints or accounts.
-4. On cold start, `app/database.py` binds SQLAlchemy with `pool_size=1`, `max_overflow=0`, `pool_pre_ping=True`, and `pool_recycle=300`, and serializes idempotent additive schema creation/migrations via PostgreSQL advisory lock `pg_advisory_lock`. Never reset or auto-seed production data.
+4. Optionally configure `DIRECT_DATABASE_URL` (Neon's **unpooled/direct** connection string; Vercel/Neon integrations may also inject `DATABASE_URL_UNPOOLED` or `POSTGRES_URL_NON_POOLING`) so DDL migrations bypass PgBouncer transaction pooling.
+5. `app/database.py` binds SQLAlchemy on Vercel with `NullPool`, `connect_timeout=DB_CONNECT_TIMEOUT` (default `10s`), and `pool_pre_ping=True`. PostgreSQL migration locks and health checks apply transaction-local `lock_timeout` and `statement_timeout` via `set_config(..., true)` and guard DDL inside a single connection/transaction using `pg_advisory_xact_lock` (never holding a second pooled connection).
+6. Cold starts run a fast read-only `schema_is_current()` check and skip migrations/backfills when tables and columns are already present. For controlled deployments outside serverless requests, set `RUN_MIGRATIONS_ON_STARTUP=false` and run:
+   ```bash
+   python scripts/migrate_db.py
+   ```
+   If `DATABASE_URL`/`POSTGRES_URL` is missing or unreachable on Vercel, module import and startup still succeed in degraded mode so `/` loads and `/api/health` returns a fast, sanitized HTTP `503` (never falling back to SQLite). Never reset or auto-seed production data.
 
 ---
 
@@ -52,6 +58,10 @@ Vercel Serverless Functions have no durable local SQLite storage; SQLite is expl
 | :--- | :--- | :--- |
 | `APP_ENV` | Mandatory | `production` (auto-defaults to `production` when `VERCEL=1`) |
 | `DATABASE_URL` | Mandatory | `postgresql://USER:PASSWORD@HOST-pooler.neon.tech/DB?sslmode=require` |
+| `DIRECT_DATABASE_URL` | Recommended | Unpooled direct Neon URL for migrations (auto-falls back to `DATABASE_URL_UNPOOLED` / `POSTGRES_URL_NON_POOLING`) |
+| `RUN_MIGRATIONS_ON_STARTUP` | Optional | `auto` (default: fast skip when schema is current), `true`, or `false` (use `scripts/migrate_db.py`) |
+| `DB_CONNECT_TIMEOUT`, `DB_POOL_TIMEOUT` | Optional | Seconds (`10` default) for connection/pool checkout timeouts |
+| `DB_STATEMENT_TIMEOUT_MS`, `DB_LOCK_TIMEOUT_MS` | Optional | Milliseconds (`15000` / `10000` defaults) for PostgreSQL transaction-local timeouts |
 | `SESSION_SECRET` | Mandatory | Random `>= 32` chars (`python -c "import secrets; print(secrets.token_urlsafe(48))"`) |
 | `SESSION_COOKIE_SECURE` | Mandatory | `true` |
 | `ENABLE_HSTS` | Mandatory | `true` |
